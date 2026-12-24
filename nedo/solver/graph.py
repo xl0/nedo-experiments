@@ -39,8 +39,7 @@ _STATUS_SIZE = 11
 
 @wp.kernel(enable_backward=False)
 def _reset_step_status(status: wp.array[int], prepare_pending: wp.array[int], finish_flag: wp.array[int],
-                       condition: wp.array[int], last: wp.array[int], limit: int, do_finish: int, first_step: int):
-    last[0] = wp.int32(limit <= 1)  # (see `_accept`)
+                       condition: wp.array[int], limit: int, do_finish: int, first_step: int):
     if first_step != 0:
         status[_OVERFLOW] = 0
     elif status[_REFRESH] != 0:
@@ -95,15 +94,14 @@ def _finish_gate(status: wp.array[int], finish_flag: wp.array[int], total_iters:
 def _accept(previous: wp.array[wp.vec3], proposed: wp.array[wp.vec3], gradient: wp.array[wp.vec3],
             scale: wp.array[wp.vec3], positions: wp.array[wp.vec3], last_gradient: wp.array[wp.vec3],
             last_update: wp.array[wp.vec3], log_scale: wp.array[wp.vec3],
-            moved: wp.array[wp.vec3], update: wp.array[wp.vec3], last: wp.array[int],
+            moved: wp.array[wp.vec3], update: wp.array[wp.vec3],
             status: wp.array[int], condition: wp.array[int], refresh: wp.array[int],
             max_log_scale: float,
             tolerance: float, update_peak: wp.array[float], stat: wp.array[float], parts: int, parts_padded: int,
             calm_reference: wp.array[float], gradient_floor: float):
     """Accept an iteration's proposal and decide whether to go on. `moved` (empty = none): the positions after the
     iteration's rigid-motion step, which the network's `update` was added to; the last update is then the
-    network's share of the move (`Solver.evaluate_update`). last[0] = whether the next iteration is the time
-    step's last (a step that `tolerance` ends early has none).
+    network's share of the move (`Solver.evaluate_update`).
 
     With `tolerance` > 0 [m] the step ends once the network's update is below it everywhere (`update_peak`), if the
     step is calm: at its first iteration, no part of the mesh had a gradient more than twice (RMS) the largest it
@@ -145,7 +143,12 @@ def _accept(previous: wp.array[wp.vec3], proposed: wp.array[wp.vec3], gradient: 
                 if peak < tolerance:
                     status[ITER_INDEX] = status[_LIMIT]
         condition[0] = wp.int32(status[ITER_INDEX] < status[_LIMIT] and status[_REFRESH] == 0)
-        last[0] = wp.int32(status[ITER_INDEX] + 1 >= status[_LIMIT])
+
+
+@wp.kernel(enable_backward=False)
+def _done_gate(status: wp.array[int], total_iters: int, gate: wp.array[int]):
+    """gate[0] = the time step's iterations are done (whoever then finishes the step, this graph or the host)."""
+    gate[0] = wp.int32(status[ITER_INDEX] == total_iters and status[_REFRESH] == 0)
 
 
 @wp.kernel
@@ -278,7 +281,7 @@ class IterationGraph:
         self.prepare_pending = torch.zeros_like(self.condition)
         self.finish_flag = torch.zeros_like(self.condition)
         self.stick_gate = torch.zeros_like(self.condition)
-        self.last_iteration = torch.zeros_like(self.condition)  # the coming iteration is the time step's last
+        self.done = torch.zeros_like(self.condition)
 
         # Early exit (`_accept`): tolerance, then what the fused network leaves behind, then this graph's memory.
         tolerance = float(solver.config.tolerance)
@@ -369,6 +372,12 @@ class IterationGraph:
     def _launch_finish(self):
         state = self.state
         base = self.solver.base_energy
+        rigid = self.solver.rigid()
+        if rigid is not None:  # (as `Solver.accept`) once the time step's iterations are done
+            wp.launch(_done_gate, 1, inputs=[self.status_wp, int(self.solver.config.iterations),
+                                             wp.from_torch(self.done)])
+            wp.capture_if(wp.from_torch(self.done), lambda: state.candidate.add_(
+                rigid.project(state.candidate, state.history.last_update[0])))
         if base.plastic:
             wp.launch(
                 _maybe_plastic_flow,
@@ -630,8 +639,6 @@ class IterationGraph:
             pinned=solver.model.pinned,
             graph=solver.graph,
         )
-        if rigid is not None:
-            wp.capture_if(wp.from_torch(self.last_iteration), lambda: moved.add_(rigid.project(moved, update[0])))
         proposal = solver.constrain((current if moved is None else moved) + update[0], control)
         proposal = solver.hold_outside(proposal, self.body)
         refresh = self.no_refresh
@@ -661,8 +668,8 @@ class IterationGraph:
         wp.launch(
             _accept,
             len(current),
-            inputs=[*arrays, wp.from_torch(self.last_iteration), self.status_wp, self.condition_wp,
-                    wp.from_torch(host_refresh), float(max_log_scale), *self.early_exit],
+            inputs=[*arrays, self.status_wp, self.condition_wp, wp.from_torch(host_refresh), float(max_log_scale),
+                    *self.early_exit],
         )
         if self.query is not None:
             wp.capture_if(wp.from_torch(refresh), self.refresh)
@@ -729,7 +736,6 @@ class IterationGraph:
     def run(self):
         self.status[_LIMIT].fill_(self.solver.config.iterations)
         self.condition.fill_(1)
-        self.last_iteration.copy_(self.status[ITER_INDEX:ITER_INDEX + 1] + 1 >= self.solver.config.iterations)
         self.graph.replay()
         self.last_status = self.status.tolist()
         self._sync_detector_buffers()
@@ -750,7 +756,6 @@ class IterationGraph:
                         self.prepare_pending_wp,
                         self.finish_flag_wp,
                         self.condition_wp,
-                        wp.from_torch(self.last_iteration),
                         self.solver.config.iterations,
                         do_finish,
                         int(idx == 0),

@@ -110,7 +110,8 @@ class SolverConfig:
     # Rigid-motion step (`solver/rigid_step.py`): every iteration, before the network's move, each connected part
     # of the mesh takes the Newton step of its rigid motion (inertia plus the stiffness of what holds it from
     # outside: contact, friction, attachments; within what its pins leave); a time step's last update leaves no
-    # rigid motion behind, and the start guess turns a body by a proper rotation. Opt-in. Plain solver only.
+    # rigid motion in the bodies nothing holds, and the start guess turns a body by a proper rotation. Opt-in:
+    # +14-19 % per step, and garments and soft stacks solve worse with it (CODE.md). Plain solver only.
     rigid_step: bool = False
     # The collider barrier also holds cloth edges off sharp collider edges and faces off pointed corners
     # (`collision.body.edge_planes`): parts thinner than a cell no longer get between vertices. Opt-in, per scene:

@@ -1,6 +1,7 @@
 """Rigid-motion step (`solver.rigid_step`, `nedo/solver/rigid_step.py`): a rigid displacement is solved in one
 step within what the pins leave; a free spinning sheet keeps the momenta and the energy of the converged solve at
-8 iterations; graph and eager paths agree; a sheet lying on the ground stays there.
+8 iterations; graph and eager paths agree; a sheet lying on the ground stays there; parts in contact hold each
+other.
 
 Run: CUDA_VISIBLE_DEVICES=3 .venv/bin/python tests/test_rigid_step.py  (also pytest-compatible)
 """
@@ -100,14 +101,14 @@ def test_spinning_sheet_momentum_and_energy():
 
 def test_graph_matches_eager():
     """The captured step graph and the eager path take the same steps, which differ from the steps without the
-    option: two steps of one iteration each (the last-iteration projection in every step) to rounding, and one
-    step of 8 iterations to the solver's repeat noise (two graph runs differ by 0.6 um after it, 60 um after
+    option: two steps of one iteration each (the end-of-step projection in both) and one step of 8 iterations,
+    to the solver's repeat noise (two graph runs differ by 0.6 um after one step of 8 iterations, 60 um after
     10 steps; without the option 3 and 270)."""
     case = _sheet(velocity=_spin)
-    for K, steps, bound in ((1, 2, 1e-7), (8, 1, 5e-6)):
+    for K, steps, bound in ((1, 2, 2e-6), (8, 1, 5e-6)):
         runs = {name: case.engine(K, steps, overrides=overrides)[0][-1]
                 for name, overrides in (("graph", ON), ("eager", (*ON, "solver.cuda_graph=false")), ("off", ()))}
-        apart = np.abs(runs["graph"] - runs["eager"]).max()  # measured 0 and 0.6 um
+        apart = np.abs(runs["graph"] - runs["eager"]).max()  # measured 0-0.3 and 0.6 um
         assert apart < bound, (K, apart)
         assert np.abs(runs["graph"] - runs["off"]).max() > 1e-4, K  # 0.12-1.4 mm
 
@@ -128,6 +129,23 @@ def test_sheet_on_the_ground_stays():
     assert speed < 1e-3, speed
     anchor = sim.solver.rigid().anchor  # the ground holds every vertex along its normal, and by friction across
     assert float(anchor[:, 1, 1].min()) > 0.0 and float(anchor[:, 0, 0].min()) > 0.0
+
+
+def test_parts_in_contact_hold_each_other():
+    """Two sheets 1.5 mm apart (inside the contact radius): each is a body, and their contact enters each one's
+    hold along the normal (`pairs`); a mesh of one part keeps none."""
+    rest, faces = md.grid(N, N, md.SIDE, md.SIDE, origin=(-md.SIDE / 2, 0, -md.SIDE / 2))
+    both = np.concatenate((rest, rest + np.array([0.0, 0.0015, 0.0])))
+    case = md.Case(both, np.concatenate((faces, faces + len(rest))), both, np.zeros_like(both), gravity=md.TINY_G)
+    sim = case.simulation(8, overrides=ON)
+    sim.advance(1)
+    rigid = sim.solver.rigid()
+    assert rigid.count == 2 and int(rigid.part.max()) == 1
+    normal = rigid.pairs[:, 1, 1]
+    for body in range(2):
+        assert float(normal[rigid.body == body].sum()) > 0.0, body
+    assert float(sim.state.velocity.norm(dim=1).max()) < 0.5  # they part gently
+    assert _sheet().simulation(1, overrides=ON).solver.rigid().pairs.numel() == 0
 
 
 if __name__ == "__main__":

@@ -545,8 +545,6 @@ class Solver:
         if rigid is not None:  # the network solves what the bodies' rigid steps leave
             moved = rigid(state.candidate.detach(), inputs["gradient"][0])
         update, history = self.network_update(inputs)
-        if rigid is not None and state.iteration + 1 == self.config.iterations:
-            moved = moved + rigid.project(moved, update[0])  # the time step's last update: no rigid motion left
         return self.evaluate_update(
             state,
             control,
@@ -563,6 +561,9 @@ class Solver:
         state.candidate = result.positions.detach()
         state.history = result.history.detach()
         state.iteration += 1
+        if state.iteration == self.config.iterations and self.rigid() is not None:
+            # the time step's last update leaves no rigid motion in the bodies nothing holds
+            state.candidate = state.candidate + self.rigid().project(state.candidate, state.history.last_update[0])
 
     def end_velocity(self, end, start, previous):
         """Velocity at the end of a step from `start` to `end`; `previous` = start of the step before (None: none).

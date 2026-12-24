@@ -11,23 +11,31 @@ the turns about one pinned point, the turn about a line of pins, or none (then i
 
 Per iteration, from the gradient g at x (`RigidStep.__call__`):
     A q = -J^T g,   A = sum_i J_i^T W_i J_i,   W_i = m_i / h^2 + K_i,   J_i q = t + w x (x_i - o)
-K_i = `RigidHold.anchor`, which the gradient kernels leave: attachment springs, and per contact with a collider
-or with another part of the mesh the penalty's curvature along the normal and friction's stiffness across it
-(`contact_stiffness`; a contact pair's goes to its vertices by their weights: bodies in mutual contact are solved
-one by one, each against the others where they are). The vertices move by q's translation and rotation, and the
-network is given the gradient predicted there, g + W J q, so it solves what is left: one gradient evaluation per
-iteration, one DAT truncation of both moves together. The network's history holds its own share of the move.
+K_i is what the gradient kernels leave in `RigidHold`: attachment springs and, per contact with a collider, the
+penalty's curvature along the normal and friction's stiffness across it (`contact_stiffness`), in `anchor`; the
+same per contact with another part of the mesh, in `pairs`, which counts twice: bodies in mutual contact are
+solved one by one, each against the others where they are, and all move at once, so a body's block is taken with
+the size of its coupling added (the diagonal plus the off-diagonal's size: once, two bodies in contact overshoot
+each other). The vertices move by q's translation and rotation, and the network is given the gradient predicted
+there, g + (M / h^2 + anchor) J q (not the pairs: where the other body goes is not known), so it solves what is
+left: one gradient evaluation per iteration, one DAT truncation of both moves together. The network's history
+holds its own share of the move.
 
-The network's updates carry rigid motion of their own (20-80 % of an update, mass-weighted): the next iteration's
-step takes it back, and `project` takes it out of a time step's last update, so that a step ends with every
-body's net force and torque balanced.
+The network's updates carry rigid motion of their own (a tenth to most of an update, mass-weighted). The next
+iteration's step takes it back; `project` takes it out of a time step's last update for the bodies nothing holds,
+so that their steps end with net force and torque balanced (momentum to float precision).
 
 Per time step (`start`): the start guess extrapolates every vertex along its own velocity, which turns a body by
 stretching it (angle^2 / 2 per step: forces far above a stiff body's loads). The turn in the guess is made a
 proper rotation.
+
+Launches per call: the sums (`_reduce`, a Triton program per tile of a body's vertices), the solve (a thread per
+body), the move (a thread per vertex).
 """
 import numpy as np
 import torch
+import triton
+import triton.language as tl
 import warp as wp
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
@@ -36,135 +44,127 @@ from ..energy import StitchEnergy
 from ..energy.kernels import RigidHold
 from ..warp_utils import KernelLauncher, from_torch, warp_stream
 
-STRIPES = 16  # accumulators per body, so that a body's vertices do not all add to one address
-_SUMS = 27  # upper triangle of A's blocks (tt 6, tw 9, ww 6) and the right-hand side (6)
 FREE, POINT, AXIS = 0, 1, 2  # what a body's pins leave: all six motions, turns about a point, turns about a line
-
-mat66d = wp.types.matrix(shape=(6, 6), dtype=wp.float64)
-vec6d = wp.types.vector(length=6, dtype=wp.float64)
+_SUMS = 27  # A's blocks tt (6, upper triangle), tw (9), ww (6) and the right-hand side (6)
 vec27d = wp.types.vector(length=27, dtype=wp.float64)
 
 
-@wp.kernel(enable_backward=False)
-def _rigid_sums(
-    x: wp.array[wp.vec3], gradient: wp.array[wp.vec3], mass: wp.array[float], inertia: float,
-    body: wp.array[wp.int32], origin: wp.array[wp.int32], anchor: wp.array[wp.mat33],
-    sums: wp.array2d[wp.float64],
-):
-    """Per body (and stripe): A = sum J^T W J and -J^T g over its free vertices, W = m inertia + anchor,
-    J q = t + w x r, r from the body's origin vertex."""
-    i = wp.tid()
-    b = body[i]
-    if b < 0:
-        return
-    r = x[i] - x[origin[b]]
-    w = (mass[i] * inertia) * wp.identity(3, float)
-    if anchor.shape[0] > 0:
-        w += anchor[i]
-    turn = wp.skew(r)  # w x r = -turn w
-    tw = -w * turn
-    ww = wp.transpose(turn) * w * turn
-    g = gradient[i]
-    torque = -wp.cross(r, g)
-    row = b * STRIPES + (i & (STRIPES - 1))
-    k = int(0)
-    for a in range(3):
-        for c in range(a, 3):
-            wp.atomic_add(sums, row, k, wp.float64(w[a, c]))
-            k += 1
-    for a in range(3):
-        for c in range(3):
-            wp.atomic_add(sums, row, k, wp.float64(tw[a, c]))
-            k += 1
-    for a in range(3):
-        for c in range(a, 3):
-            wp.atomic_add(sums, row, k, wp.float64(ww[a, c]))
-            k += 1
-    for a in range(3):
-        wp.atomic_add(sums, row, 21 + a, wp.float64(-g[a]))
-        wp.atomic_add(sums, row, 24 + a, wp.float64(torque[a]))
+@triton.jit
+def _reduce(X, G, MASS, ANCHOR, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.constexpr, HELD: tl.constexpr):
+    """One program per tile of TILES = (first, end, origin vertex): the vertices ORDER[first:end] of one body.
+    PART[tile] = their sums of A = J^T W J and of -J^T g, with J q = t + w x r, r from the body's origin
+    vertex, and W = m inertia, + ANCHOR if HELD >= 1, + 2 PAIRS if HELD == 2."""
+    pid = tl.program_id(0)
+    first = tl.load(TILES + 3 * pid)
+    end = tl.load(TILES + 3 * pid + 1)
+    origin = tl.load(TILES + 3 * pid + 2)
+    slots = first + tl.arange(0, ROWS)
+    valid = slots < end
+    rows = tl.load(ORDER + slots, valid, 0)
+    rx = tl.load(X + rows * 3, valid, 0.0) - tl.load(X + origin * 3)
+    ry = tl.load(X + rows * 3 + 1, valid, 0.0) - tl.load(X + origin * 3 + 1)
+    rz = tl.load(X + rows * 3 + 2, valid, 0.0) - tl.load(X + origin * 3 + 2)
+    gx = tl.load(G + rows * 3, valid, 0.0)
+    gy = tl.load(G + rows * 3 + 1, valid, 0.0)
+    gz = tl.load(G + rows * 3 + 2, valid, 0.0)
+    m = tl.load(MASS + rows, valid, 0.0) * inertia
+    # W (symmetric), zero outside the tile
+    w00, w11, w22 = m, m, m
+    w01, w02, w12 = m * 0.0, m * 0.0, m * 0.0
+    if HELD >= 1:
+        w00 += tl.load(ANCHOR + rows * 9, valid, 0.0)
+        w01 += tl.load(ANCHOR + rows * 9 + 1, valid, 0.0)
+        w02 += tl.load(ANCHOR + rows * 9 + 2, valid, 0.0)
+        w11 += tl.load(ANCHOR + rows * 9 + 4, valid, 0.0)
+        w12 += tl.load(ANCHOR + rows * 9 + 5, valid, 0.0)
+        w22 += tl.load(ANCHOR + rows * 9 + 8, valid, 0.0)
+    if HELD == 2:
+        w00 += 2.0 * tl.load(PAIRS + rows * 9, valid, 0.0)
+        w01 += 2.0 * tl.load(PAIRS + rows * 9 + 1, valid, 0.0)
+        w02 += 2.0 * tl.load(PAIRS + rows * 9 + 2, valid, 0.0)
+        w11 += 2.0 * tl.load(PAIRS + rows * 9 + 4, valid, 0.0)
+        w12 += 2.0 * tl.load(PAIRS + rows * 9 + 5, valid, 0.0)
+        w22 += 2.0 * tl.load(PAIRS + rows * 9 + 8, valid, 0.0)
+    # W S, with S = skew(r): w x r = -S w
+    s00, s01, s02 = w01 * rz - w02 * ry, w02 * rx - w00 * rz, w00 * ry - w01 * rx
+    s10, s11, s12 = w11 * rz - w12 * ry, w12 * rx - w01 * rz, w01 * ry - w11 * rx
+    s20, s21, s22 = w12 * rz - w22 * ry, w22 * rx - w02 * rz, w02 * ry - w12 * rx
+    out = PART + 27 * pid
+    tl.store(out + 0, tl.sum(w00, 0))
+    tl.store(out + 1, tl.sum(w01, 0))
+    tl.store(out + 2, tl.sum(w02, 0))
+    tl.store(out + 3, tl.sum(w11, 0))
+    tl.store(out + 4, tl.sum(w12, 0))
+    tl.store(out + 5, tl.sum(w22, 0))
+    # the tw block, -W S
+    tl.store(out + 6, tl.sum((-s00), 0))
+    tl.store(out + 7, tl.sum((-s01), 0))
+    tl.store(out + 8, tl.sum((-s02), 0))
+    tl.store(out + 9, tl.sum((-s10), 0))
+    tl.store(out + 10, tl.sum((-s11), 0))
+    tl.store(out + 11, tl.sum((-s12), 0))
+    tl.store(out + 12, tl.sum((-s20), 0))
+    tl.store(out + 13, tl.sum((-s21), 0))
+    tl.store(out + 14, tl.sum((-s22), 0))
+    # the ww block, S^T W S
+    tl.store(out + 15, tl.sum((rz * s10 - ry * s20), 0))
+    tl.store(out + 16, tl.sum((rz * s11 - ry * s21), 0))
+    tl.store(out + 17, tl.sum((rz * s12 - ry * s22), 0))
+    tl.store(out + 18, tl.sum((rx * s21 - rz * s01), 0))
+    tl.store(out + 19, tl.sum((rx * s22 - rz * s02), 0))
+    tl.store(out + 20, tl.sum((ry * s02 - rx * s12), 0))
+    # -J^T g: the force, and its torque about the origin vertex
+    tl.store(out + 21, tl.sum((-gx), 0))
+    tl.store(out + 22, tl.sum((-gy), 0))
+    tl.store(out + 23, tl.sum((-gz), 0))
+    tl.store(out + 24, tl.sum((rz * gy - ry * gz), 0))
+    tl.store(out + 25, tl.sum((rx * gz - rz * gx), 0))
+    tl.store(out + 26, tl.sum((ry * gx - rx * gy), 0))
 
 
 @wp.kernel(enable_backward=False)
 def _rigid_solve(
     x: wp.array[wp.vec3], kind: wp.array[wp.int32], origin: wp.array[wp.int32], second: wp.array[wp.int32],
-    reach: wp.array[float], limit: float, sums: wp.array2d[wp.float64], motion: wp.array2d[wp.vec3],
+    reach: wp.array[float], limit: float, tiles: wp.array[wp.vec2i], part: wp.array2d[float],
+    motion: wp.array2d[wp.vec3], unheld: wp.array[float],
 ):
-    """motion[b] = (t, w): the Newton step of body b's rigid motion from its sums (which are zeroed), within what
-    its pins leave, shortened so that no vertex moves farther than `limit`."""
+    """motion[b] = (t, w): the Newton step of body b's rigid motion from the sums of its tiles (`_reduce`;
+    tiles[b] = first tile, count), within what its pins leave, shortened so that no vertex moves farther than
+    `limit`. A body whose matrix is not positive definite (its vertices on a line) does not move.
+    `unheld` (empty = all bodies move): per body, the trace of its matrix's tt block if nothing holds it (3 x its
+    mass x inertia); a body with more, i.e. held by a contact or an attachment, does not move."""
     b = wp.tid()
-    total = vec27d()
-    for stripe in range(STRIPES):
+    s = vec27d()
+    for tile in range(tiles[b][0], tiles[b][0] + tiles[b][1]):
         for k in range(27):
-            total[k] += sums[b * STRIPES + stripe, k]
-            sums[b * STRIPES + stripe, k] = wp.float64(0.0)
-    A = mat66d()
-    k = int(0)
-    for a in range(3):
-        for c in range(a, 3):
-            A[a, c] = total[k]
-            A[c, a] = total[k]
-            k += 1
-    for a in range(3):
-        for c in range(3):
-            A[a, 3 + c] = total[k]
-            A[3 + c, a] = total[k]
-            k += 1
-    for a in range(3):
-        for c in range(a, 3):
-            A[3 + a, 3 + c] = total[k]
-            A[3 + c, 3 + a] = total[k]
-            k += 1
-    rhs = vec6d()
-    for a in range(6):
-        rhs[a] = total[21 + a]
-    q = vec6d()
+            s[k] += wp.float64(part[tile, k])
+    if unheld.shape[0] > 0 and s[0] + s[3] + s[5] > wp.float64(1.0001 * unheld[b]):
+        motion[b, 0] = wp.vec3(0.0)
+        motion[b, 1] = wp.vec3(0.0)
+        return
+    att = wp.mat33d(s[0], s[1], s[2], s[1], s[3], s[4], s[2], s[4], s[5])
+    atw = wp.mat33d(s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], s[14])
+    aww = wp.mat33d(s[15], s[16], s[17], s[16], s[18], s[19], s[17], s[19], s[20])
+    force = wp.vec3d(s[21], s[22], s[23])
+    torque = wp.vec3d(s[24], s[25], s[26])
+    shift = wp.vec3d()
+    turn = wp.vec3d()
     if kind[b] == AXIS:  # one unknown: the turn about the line through two pins
-        line = wp.normalize(x[second[b]] - x[origin[b]])
-        along = float(0.0)
-        over = float(0.0)
-        for a in range(3):
-            along += line[a] * float(rhs[3 + a])
-            for c in range(3):
-                over += line[a] * float(A[3 + a, 3 + c]) * line[c]
-        if over > 0.0:
-            for a in range(3):
-                q[3 + a] = wp.float64(line[a] * along / over)
-    else:
-        first = int(0)
-        if kind[b] == POINT:  # turns about the pin only
-            first = 3
-        # LDL^T of the block from `first`; a pivot that is not positive drops its unknown
-        L = mat66d()
-        pivot = vec6d()
-        D = vec6d()  # 1 / pivot
-        for j in range(first, 6):
-            d = A[j, j]
-            for m in range(first, j):
-                d -= L[j, m] * L[j, m] * pivot[m]
-            if d > wp.float64(1.0e-12) * A[j, j]:
-                pivot[j] = d
-                D[j] = wp.float64(1.0) / d
-            for n in range(j + 1, 6):
-                s = A[n, j]
-                for m in range(first, j):
-                    s -= L[n, m] * L[j, m] * pivot[m]
-                L[n, j] = s * D[j]
-        for j in range(first, 6):
-            s = rhs[j]
-            for m in range(first, j):
-                s -= L[j, m] * q[m]
-            q[j] = s
-        for j in range(first, 6):
-            q[j] = q[j] * D[j]
-        for jj in range(first, 6):
-            j = 5 + first - jj
-            s = q[j]
-            for m in range(j + 1, 6):
-                s -= L[m, j] * q[m]
-            q[j] = s
-    t = wp.vec3(float(q[0]), float(q[1]), float(q[2]))
-    w = wp.vec3(float(q[3]), float(q[4]), float(q[5]))
+        line = wp.vec3d(wp.normalize(x[second[b]] - x[origin[b]]))
+        over = wp.dot(line, aww * line)
+        if over > wp.float64(0.0):
+            turn = line * (wp.dot(line, torque) / over)
+    elif kind[b] == POINT:  # turns about the pin only
+        if wp.determinant(aww) > wp.float64(0.0):
+            turn = wp.inverse(aww) * torque
+    elif wp.determinant(att) > wp.float64(0.0):
+        inverse = wp.inverse(att)
+        schur = aww - wp.transpose(atw) * inverse * atw
+        if wp.determinant(schur) > wp.float64(0.0):
+            turn = wp.inverse(schur) * (torque - wp.transpose(atw) * (inverse * force))
+            shift = inverse * (force - atw * turn)
+    t = wp.vec3(shift)
+    w = wp.vec3(turn)
     farthest = wp.length(t) + wp.length(w) * reach[b]
     if not wp.isfinite(farthest):
         t = wp.vec3(0.0)
@@ -204,10 +204,7 @@ def _rigid_apply(
     p = x[i]
     if b >= 0:
         d = motion[b, 0] + _turn(motion[b, 1], p - x[origin[b]], 0.0)
-        change = mass[i] * inertia * d
-        if anchor.shape[0] > 0:
-            change += anchor[i] * d
-        gradient[i] += change
+        gradient[i] += mass[i] * inertia * d + anchor[i] * d
         p += d
     moved[i] = p
 
@@ -255,7 +252,7 @@ class RigidStep:
         rest = model.rest.double().cpu().numpy()
         pinned = model.pinned.cpu().numpy()
         body = np.full(n, -1, dtype=np.int32)
-        kinds, origins, seconds, reaches = [], [], [], []
+        kinds, origins, seconds, reaches, sizes = [], [], [], [], []
         for label in range(part.max() + 1):
             members = np.flatnonzero(part == label)
             free, pins = members[~pinned[members]], members[pinned[members]]
@@ -280,6 +277,7 @@ class RigidStep:
             origins.append(origin)
             seconds.append(second)
             reaches.append(1.5 * np.linalg.norm(rest[members] - rest[origin], axis=1).max())
+            sizes.append(len(free))
         self.count = len(kinds)
 
         def tensor(values, dtype):
@@ -291,37 +289,57 @@ class RigidStep:
         self.origin = tensor(origins, torch.int32)  # per body: the vertex its motion is about (a pin, if it has one)
         self.second = tensor(seconds, torch.int32)  # AXIS: a second pin on the line
         self.reach = tensor(reaches, torch.float32)  # per body: bound of a vertex's distance from the origin vertex
-        self.sums = torch.zeros((max(self.count, 1) * STRIPES, _SUMS), dtype=torch.float64, device=device)
+        mass = model.vertex_mass.double().cpu().numpy()
+        self.weight = tensor([mass[body == b].sum() for b in range(self.count)], torch.float32)  # per body: its mass
+        # The sums: the bodies' vertices back to back in `order`, cut into tiles of `rows` (at most 4 tiles for
+        # the largest body, so that a body's solve reads few; one Triton program per tile).
+        self.rows = min(max(64, triton.next_power_of_2(triton.cdiv(max(sizes, default=1), 4))), 4096)
+        self.order = tensor(np.argsort(body, kind="stable")[np.count_nonzero(body < 0):], torch.int32)
+        tiles, spans, first = [], [], 0
+        for size, origin in zip(sizes, origins):
+            spans.append((len(tiles), triton.cdiv(size, self.rows)))
+            tiles += [(at, min(at + self.rows, first + size), origin) for at in range(first, first + size, self.rows)]
+            first += size
+        self.tiles = tensor(tiles, torch.int32).reshape(-1, 3)  # (first, end, the body's origin vertex) in `order`
+        self.spans = tensor(spans, torch.int32).reshape(-1, 2)  # per body: (first tile, tiles)
+        self.sums = torch.zeros((max(len(tiles), 1), _SUMS), device=device)
         self.motion = model.rest.new_zeros((max(self.count, 1), 2, 3))
         self.anchor = model.rest.new_zeros((n, 3, 3))
-        self._no_anchor = model.rest.new_zeros((0, 3, 3))
+        self.pairs = model.rest.new_zeros((n if part.max() > 0 else 0, 3, 3))  # (a mesh of one part has none)
+        self.held = 2 if len(self.pairs) else 1  # `_reduce`'s HELD with the hold in the matrix
         self.limit = float(solver.dat.radius) if solver.dat is not None else 1.0e30
+        # ... and of the motion taken out of a time step's last update, which DAT does not see
+        self.settle = 0.1 * min(model.config.body_contact_radius, model.config.cloth_contact_radius)
         hold = RigidHold()  # a new one: launch descriptors cache structs by identity
         hold.part = from_torch(self.part)
         hold.spring = from_torch(spring)
         hold.anchor = from_torch(self.anchor, dtype=wp.mat33)
+        hold.pairs = from_torch(self.pairs, dtype=wp.mat33)
         self._spring = spring
         self.energy.rigid_hold = hold
 
-    def _motion(self, positions, gradient, anchor, limit):
-        """self.motion = each body's rigid step from `gradient` at `positions`."""
-        self.launcher.launch(_rigid_sums, len(positions), [
-            (positions, wp.vec3), (gradient, wp.vec3), self.energy.static[0], 1.0 / self.energy.inertia_dt ** 2,
-            self.body, self.origin, (anchor, wp.mat33), self.sums])
+    def _motion(self, positions, gradient, held, limit, free_only=False):
+        """self.motion = each body's rigid step from `gradient` at `positions`; `held`: with the hold (`anchor`,
+        `pairs`) in the matrix; `free_only`: none for a body that a contact or an attachment holds."""
+        inertia = 1.0 / self.energy.inertia_dt ** 2
+        _reduce[(len(self.tiles),)](
+            positions, gradient, self.model.vertex_mass, self.anchor, self.pairs, self.order, self.tiles,
+            self.sums, inertia, self.rows, self.held if held else 0, num_warps=4)
         self.launcher.launch(_rigid_solve, self.count, [
-            (positions, wp.vec3), self.kind, self.origin, self.second, self.reach, limit, self.sums,
-            (self.motion, wp.vec3)])
+            (positions, wp.vec3), self.kind, self.origin, self.second, self.reach, limit, (self.spans, wp.vec2i),
+            self.sums, (self.motion, wp.vec3), 3.0 * inertia * self.weight if free_only else self.weight[:0]])
 
     @torch.no_grad()
-    def __call__(self, positions, gradient):
+    def __call__(self, positions, gradient, limit=None, free_only=False):
         """The rigid-motion step from `gradient` (N, 3) at `positions`, which the energy's `gradient` call made
-        (it left `anchor`): returns the positions after it and turns `gradient` (in place) into the one
-        predicted there."""
+        (it left the hold): returns the positions after it and turns `gradient` (in place) into the one
+        predicted there. `limit` (default: the DAT ball), `free_only`: see `_rigid_solve`, `_motion`."""
+        limit = self.limit if limit is None else limit
         if not self.count:
             return positions
         moved = torch.empty_like(positions)
         with wp.ScopedStream(warp_stream(positions.device), sync_enter=False, sync_exit=False):
-            self._motion(positions, gradient, self.anchor, self.limit)
+            self._motion(positions, gradient, True, limit, free_only)
             self.launcher.launch(_rigid_apply, len(positions), [
                 (positions, wp.vec3), self.energy.static[0], 1.0 / self.energy.inertia_dt ** 2, self.body,
                 self.origin, (self.anchor, wp.mat33), (self.motion, wp.vec3), (gradient, wp.vec3),
@@ -330,11 +348,12 @@ class RigidStep:
 
     @torch.no_grad()
     def project(self, positions, update):
-        """What takes the rigid motion out of `update` (N, 3) at `positions`, in the metric of the last
-        `__call__`'s matrix: the rigid step from the gradient the update makes, W u."""
+        """What to add to `positions`, a time step's end, to take the rigid motion out of the network's last
+        `update` (N, 3): for the bodies nothing holds (there the rigid steps are exact, so that motion is an
+        error; mass-weighted: the rigid step from the gradient the update makes, M u / h^2). DAT does not see
+        this move: at most `settle` per vertex."""
         made = self.model.vertex_mass[:, None] * update / self.energy.inertia_dt ** 2
-        made = made + (self.anchor @ update[:, :, None])[:, :, 0]
-        return self(positions, made) - positions
+        return self(positions, made, self.settle, True) - positions
 
     @torch.no_grad()
     def start(self, positions, target):
@@ -345,7 +364,7 @@ class RigidStep:
         pull = self.model.vertex_mass[:, None] * (positions - target) / self.energy.inertia_dt ** 2
         start = torch.empty_like(target)
         with wp.ScopedStream(warp_stream(positions.device), sync_enter=False, sync_exit=False):
-            self._motion(positions, pull, self._no_anchor, 1.0e30)
+            self._motion(positions, pull, False, 1.0e30)
             self.launcher.launch(_rigid_start, len(positions), [
                 (positions, wp.vec3), (target, wp.vec3), self.body, self.origin, (self.motion, wp.vec3),
                 (start, wp.vec3)])
