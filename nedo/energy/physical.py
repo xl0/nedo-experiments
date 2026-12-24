@@ -7,6 +7,7 @@ from ..config import SolverConfig
 from ..warp_utils import KernelLauncher, from_torch, warp_stream
 from .kernels import (
     EnergyTrajectory,
+    RigidHold,
     StickTable,
     body_slip_commit,
     body_wrench_kernel,
@@ -176,6 +177,11 @@ class Energy:
         self.trajectory_damping = False
         self._no_stick = self._stick_table(0)
         self.stick = self._no_stick
+        # What `gradient` leaves for the rigid-motion step (`solver/rigid_step.py` sets it); empty = nothing.
+        self.rigid_hold = RigidHold()
+        self.rigid_hold.part = self._empty_indices
+        self.rigid_hold.spring = from_torch(model.rest.new_empty(0))
+        self.rigid_hold.anchor = from_torch(model.rest.new_empty((0, 3, 3)), dtype=wp.mat33)
 
         # The inertia term is |x - inertial|^2_M / (2 inertia_dt^2): dt for implicit Euler, sqrt(4/9) dt for a BDF2
         # step. Set by the solver per step (`Solver.prepare`); a captured graph keeps the value it was captured with.
@@ -402,7 +408,7 @@ class Energy:
                     *body, config.body_contact_radius, body_k, material.friction, epsilon,
                     self.body_slip_wp if body_contact is not None else self._empty_planes,
                     self._no_loads if self.barrier_load is None or body_contact is None else self.barrier_load,
-                    self.pair_planes, grad_arg, self._drift_stats_wp,
+                    self.pair_planes, grad_arg, self._drift_stats_wp, self.rigid_hold,
                 ],
             )
             elastic_count = max(self.cloth_faces, len(model.bending_indices)) if self.cloth_faces else 0
@@ -459,6 +465,7 @@ class Energy:
                             cloth_pairs.vertex_ids, cloth_pairs.face_ids,
                             config.cloth_contact_radius, cloth_k, cloth_friction, epsilon,
                             counts, self._drift_stats_wp, b_ends, b_rad, stride, self.stick, grad_arg,
+                            self.rigid_hold,
                         ],
                     )
                 if ee_cap:
@@ -471,7 +478,7 @@ class Energy:
                             cloth_pairs.edge_a, cloth_pairs.edge_b,
                             config.cloth_contact_radius, cloth_k, cloth_friction, epsilon,
                             self.solver_config.edge_eps, counts, self._drift_stats_wp, b_ends, b_rad,
-                            stride, self.stick, grad_arg,
+                            stride, self.stick, grad_arg, self.rigid_hold,
                         ],
                     )
         return gradient

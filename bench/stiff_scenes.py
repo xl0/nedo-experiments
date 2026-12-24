@@ -1,7 +1,8 @@
 """Stiffer-fabric variants of plain-solver scenes, run with several networks and iteration counts: what a viewer
 would notice (completion, stretch, lag against a converged reference, jitter, energy, crossings).
 
-  stiff_scenes.py run SCENE KE NET K OUT             one run, in this process (writes OUT/rollout.npz, frames.npz)
+  stiff_scenes.py run SCENE KE NET K OUT [section.key=value ...]
+                                                     one run, in this process (writes OUT/rollout.npz, frames.npz)
   stiff_scenes.py batch --root DIR [--runs 3] [--scenes swing,sphere,jump] [--ke 30,100,300] [--nets released,1m,cand]
                         [--K 8,15] [--gpus 0,1]      every missing run, a process each, one per GPU at a time
   stiff_scenes.py report --root DIR [--ref cand:60]  tables (crossings are cached per run in crossings.json)
@@ -31,6 +32,7 @@ NETS = {
     "released": MAIN / "checkpoints/2026-12-08.pt",
     "1m": MAIN / "outputs/train-1m/weights_1000000.pt",
     "cand": MAIN / "outputs/train-coarse-stiff-1m-solver/weights_1000000.pt",  # network.coarse 4 (in the checkpoint)
+    "soft2": MAIN / "outputs/train-coarse-1m-solver/weights_1000000.pt",  # two-level, soft recipe (the stack's)
 }
 # scene: (config, overrides, phases [s]). The swing: jelly's sheet without balls, 0.5 m, 12.5 mm cells, pinned at
 # two adjacent corners (x = -0.25), released horizontal, swings in the x-y plane.
@@ -53,7 +55,7 @@ def overrides(scene, ke, K):
 
 
 # ------------------------------------------------------------------------------------------------------------- run
-def run(scene_name, ke, net, K, out):
+def run(scene_name, ke, net, K, out, extra=()):
     import torch
     import yaml
     from infer import RolloutRecorder, Simulation, compute_metrics, load_plan_and_scene
@@ -62,7 +64,7 @@ def run(scene_name, ke, net, K, out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     path = ROOT / "examples/configs" / f"{SCENES[scene_name][0]}.yaml"
-    plan, config, scene = load_plan_and_scene(path, resolve_device(), overrides(scene_name, ke, K))
+    plan, config, scene = load_plan_and_scene(path, resolve_device(), [*overrides(scene_name, ke, K), *extra])
     (out / "plan.yaml").write_text(yaml.safe_dump(plan, sort_keys=False))
     sim = Simulation(plan, config, scene, NETS[net])
     model, state, dt, stride = sim.model, sim.state, sim.dt, plan["save_stride"]
@@ -300,7 +302,7 @@ def report(a):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "run":
-        run(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6])
+        run(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6], sys.argv[7:])
         sys.exit()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("mode", choices=("batch", "report"))

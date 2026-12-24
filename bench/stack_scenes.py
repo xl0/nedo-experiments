@@ -12,7 +12,8 @@ the full stack (two-level network + extrapolated start + step-scale raise) at se
 
 Cells: `today` (released, scene YAML as is: written before the YAMLs named their own `weights`); `ref` (released,
 K = 60); `NET[FLAGS]-K<K>` with NET soft (the soft-recipe two-level network), stiff (the stiff-recipe one) or
-released, FLAGS empty = extrapolated start + raise 6 (the stack), `0` neither, `x` extrapolated only, `r` raise only.
+released, FLAGS empty = extrapolated start + raise 6 (the stack), `0` neither, `x` extrapolated only, `r` raise only;
+then `+g` for `solver.rigid_step` (`soft0+g-K10`).
 Runs go to ROOT/<scene>/<cell>/<n>/.
 Per saved frame (frames.npz): kinetic energy, stretch (max, p99, edges beyond 2x), collider depth, and per
 connected component of the deformable mesh (solver order, components sorted by first vertex) its centre of mass,
@@ -42,6 +43,7 @@ NETS = {
 }
 FLAGS = {"": ["solver.initialization=extrapolated", "solver.scale_raise=6"], "0": ["solver.initialization=adaptive"],
          "x": ["solver.initialization=extrapolated"], "r": ["solver.initialization=adaptive", "solver.scale_raise=6"]}
+RIGID = {"": [], "g": ["solver.rigid_step=true"]}
 EXTRA = {"can": 2.1, "cup": 2.0}
 SUBSAMPLE = 1500  # vertices kept per frame in summary.npz
 
@@ -53,8 +55,9 @@ def cell_setup(cell):
     if cell == "ref":
         return NETS["released"], ["solver.iterations=60"]
     head, K = cell.split("-K")
+    head, _, rigid = head.partition("+")
     net = next(n for n in NETS if head.startswith(n))
-    return NETS[net], [*FLAGS[head[len(net):]], f"solver.iterations={int(K)}"]
+    return NETS[net], [*FLAGS[head[len(net):]], *RIGID[rigid], f"solver.iterations={int(K)}"]
 
 
 # ------------------------------------------------------------------------------------------------------------- run

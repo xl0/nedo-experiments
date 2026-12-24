@@ -494,7 +494,7 @@ class _DeformableBodyGraph:
             base_energy._empty_planes, base_energy._empty_planes, base_energy._empty_planes,
             float(cfg.body_contact_radius), 0.0, float(mat.friction), float(cfg.friction_eps * cfg.dt),
             base_energy._empty_planes, base_energy._no_loads, base_energy.pair_planes, self.cloth_grad_wp,
-            self.drift_stats_wp,
+            self.drift_stats_wp, base_energy.rigid_hold,
         ])
         elastic_count = max(len(solver.model.faces), len(solver.model.bending_indices))
         if elastic_count:
@@ -638,6 +638,8 @@ class DeformableBody:
             raise NotImplementedError("physics.integrator=bdf2 needs the plain solver, not DeformableBody")
         if solver.config.initialization == "extrapolated":
             raise NotImplementedError("solver.initialization=extrapolated needs the plain solver, not DeformableBody")
+        if solver.config.rigid_step:
+            raise NotImplementedError("solver.rigid_step needs the plain solver, not DeformableBody")
         wp.init()
         solver.base_energy.disable_stick()  # static friction state is only committed by the plain solver
         solver.barrier, solver.base_energy.barrier_load = False, None  # the body takes part in DAT: the barrier here
@@ -737,6 +739,7 @@ class DeformableBody:
         cf = mat.friction if mat.cloth_friction is None else mat.cloth_friction
         eps = float(cfg.friction_eps * cfg.dt)
         no_stick = self.solver.base_energy.stick  # the empty table: static friction is off here (`disable_stick`)
+        no_hold = self.solver.base_energy.rigid_hold  # empty: no rigid-motion step here
         same = (cfg.cloth_contact_radius == cfg.body_contact_radius
                 and cfg.cloth_contact_stiffness == cfg.body_contact_stiffness and cf == mat.friction)
         if vt_cap:
@@ -746,6 +749,7 @@ class DeformableBody:
                     x_curr_wp, x_prev_wp, self.joint.faces_wp, vhx, vhyz, fhx, fhyz, vt_v_wp, vt_f_wp,
                     float(cfg.cloth_contact_radius), float(cfg.cloth_contact_stiffness), float(cf), eps,
                     pair_counts_wp, drift_stats_wp, bucket_ends_wp, bucket_radius, int(s), no_stick, grad_wp,
+                    no_hold,
                 ])
             else:
                 wp.launch(combined_vt_gradient, s, inputs=[
@@ -763,6 +767,7 @@ class DeformableBody:
                     float(cfg.cloth_contact_radius), float(cfg.cloth_contact_stiffness), float(cf), eps,
                     float(self.solver.config.edge_eps),
                     pair_counts_wp, drift_stats_wp, bucket_ends_wp, bucket_radius, int(s), no_stick, grad_wp,
+                    no_hold,
                 ])
             else:
                 wp.launch(combined_ee_gradient, s, inputs=[

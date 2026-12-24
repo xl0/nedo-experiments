@@ -107,6 +107,11 @@ class SolverConfig:
     # (`nn.network.secant_raise`): the first step after rest no longer spends its iterations climbing.
     # 0 = the network's own +1. Opt-in (6 is what was evaluated): single landing / sliding cases get worse at K <= 8.
     scale_raise: float = 0.0
+    # Rigid-motion step (`solver/rigid_step.py`): every iteration, before the network's move, each connected part
+    # of the mesh takes the Newton step of its rigid motion (inertia plus the stiffness of what holds it from
+    # outside: contact, friction, attachments; within what its pins leave); a time step's last update leaves no
+    # rigid motion behind, and the start guess turns a body by a proper rotation. Opt-in. Plain solver only.
+    rigid_step: bool = False
     # The collider barrier also holds cloth edges off sharp collider edges and faces off pointed corners
     # (`collision.body.edge_planes`): parts thinner than a cell no longer get between vertices. Opt-in, per scene:
     # it changes the physics wherever cloth lies on a sharp collider edge (the evaluation's states were built

@@ -130,6 +130,7 @@ class Solver:
         if self.bdf2 and network.training:
             raise NotImplementedError("physics.integrator=bdf2 is inference only (training uses implicit Euler)")
         self._fused_cache = None
+        self._rigid = None
         self.iteration_graph = None
         self.last_body_contact = None  # body-contact planes of the last finished step, for `body_wrench`
         self._launcher = KernelLauncher()
@@ -438,6 +439,8 @@ class Solver:
                                         reference=None if snapshot is None else snapshot.reference)
 
         state.inertial, target = self.predict(state, control, gradient=gradient)
+        if self.rigid() is not None:
+            target = self.rigid().start(state.positions, target)
         target = self.hold_start(state.positions, target, state.body_contact, control)
         if self.dat is None:
             if self.model.config.cloth_contact_stiffness == 0.0:
@@ -480,10 +483,26 @@ class Solver:
             "graph": self.graph,
         }
 
+    def rigid(self):
+        """`solver.rigid_step`: the mesh's bodies and their rigid-motion step (`RigidStep`), built on first use
+        (the solver's energy is final by then); None if off. From then on the energy's `gradient` leaves what
+        the step needs (`Energy.rigid_hold`)."""
+        if not self.config.rigid_step:
+            return None
+        if self.network.training:
+            raise NotImplementedError("solver.rigid_step is inference only")
+        if self._rigid is None:
+            from .rigid_step import RigidStep
+
+            self._rigid = RigidStep(self)
+        return self._rigid
+
     def evaluate_update(self, state, control, update, history, *, body_stiffness=None,
-                        cloth_stiffness=None, compute_energy=True) -> StepResult:
+                        cloth_stiffness=None, compute_energy=True, moved=None) -> StepResult:
+        """`moved`: the candidate after the iteration's rigid-motion step (`RigidStep`), which the network's
+        `update` is added to; the network's last update is then its own share of the move DAT let through."""
         current = state.candidate.detach()
-        proposal = self.constrain(current + update[0], control)
+        proposal = self.constrain((current if moved is None else moved) + update[0], control)
         proposal = self.hold_outside(proposal, state.body_contact)
         proposal = self._truncate(state, proposal)
         energy = None
@@ -498,9 +517,14 @@ class Solver:
                 cloth_stiffness=cloth_stiffness,
                 body_stiffness=body_stiffness,
             )
+        last_update = proposal - current
+        if moved is not None:
+            asked = moved + update[0] - current
+            share = (last_update * asked).sum(1) / (asked * asked).sum(1).clamp_min(1.0e-30)
+            last_update = share.clamp(0.0, 1.0)[:, None] * update[0]
         next_history = History(
             history.last_gradient,
-            (proposal - current)[None],
+            last_update[None],
             self.clamp_log_scale(history.log_scale),
         )
         return StepResult(proposal, next_history, energy, terms)
@@ -517,7 +541,12 @@ class Solver:
             body_stiffness=body_stiffness,
             cloth_stiffness=cloth_stiffness,
         )
+        rigid, moved = self.rigid(), None
+        if rigid is not None:  # the network solves what the bodies' rigid steps leave
+            moved = rigid(state.candidate.detach(), inputs["gradient"][0])
         update, history = self.network_update(inputs)
+        if rigid is not None and state.iteration + 1 == self.config.iterations:
+            moved = moved + rigid.project(moved, update[0])  # the time step's last update: no rigid motion left
         return self.evaluate_update(
             state,
             control,
@@ -526,6 +555,7 @@ class Solver:
             body_stiffness=body_stiffness,
             cloth_stiffness=cloth_stiffness,
             compute_energy=compute_energy,
+            moved=moved,
         )
 
     @torch.no_grad()

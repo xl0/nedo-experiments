@@ -703,6 +703,8 @@ class JointBody:
             raise NotImplementedError("physics.integrator=bdf2 needs the plain solver, not JointBody")
         if solver.config.initialization == "extrapolated":
             raise NotImplementedError("solver.initialization=extrapolated needs the plain solver, not JointBody")
+        if solver.config.rigid_step:
+            raise NotImplementedError("solver.rigid_step needs the plain solver, not JointBody")
         solver.base_energy.disable_stick()  # static friction state is only committed by the plain solver
         solver.barrier, solver.base_energy.barrier_load = False, None  # the body takes part in DAT: the barrier here
         solver.pair_planes = solver.base_energy.pair_planes = solver._no_pair_planes

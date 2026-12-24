@@ -2,9 +2,20 @@ import warp as wp
 
 from ..collision.body import PairPlanes, rim_planes, triangle_closest_point
 from ..collision.separators import separation_eps
-from .contact import contact_potential, friction_work
+from .contact import contact_potential, contact_stiffness, friction_work
 
 wp.set_module_options({"enable_backward": False})
+
+
+@wp.struct
+class RigidHold:
+    """For the rigid-motion step (`solver/rigid_step.py`); all empty = not in use. The gradient kernels leave in
+    `anchor`, per vertex, what holds it from outside as a 3 x 3 stiffness: its attachment `spring`, collider
+    contact, and contact with other parts of the mesh (`part`: per vertex; contact within a part does not
+    resist the part's rigid motion)."""
+    part: wp.array[wp.int32]
+    spring: wp.array[float]
+    anchor: wp.array[wp.mat33]
 
 # Term indices matching physical.TERM_NAMES.
 _INERTIA = wp.constant(0)
@@ -205,6 +216,30 @@ def _body_contact_terms(
             work += f_val
             slip_gradient += f_grad
     return energy, work, contact_gradient, slip_gradient
+
+
+@wp.func
+def _body_contact_stiffness(
+    i: int, x_i: wp.vec3, current_i: wp.vec3,
+    points: wp.array2d[wp.vec3], body_displacement: wp.array2d[wp.vec3], normals: wp.array2d[wp.vec3],
+    body_radius: float, body_stiffness: float, friction: float, epsilon: float,
+    slip: wp.array2d[wp.vec3], barrier_load: wp.array2d[float],
+):
+    """`contact_stiffness` of vertex i's collider contacts (the terms of `_body_contact_terms` and
+    `_barrier_friction`)."""
+    held = wp.mat33(0.0)
+    for shape in range(points.shape[1]):
+        normal = normals[i, shape]
+        depth = body_radius - wp.dot(x_i - points[i, shape], normal)
+        if depth > 0.0:
+            _, load = contact_potential(body_radius - depth, body_radius, body_stiffness)
+            if barrier_load.shape[0] > 0:
+                load += barrier_load[i, shape]
+            relative = x_i - current_i - body_displacement[i, shape]
+            if slip.shape[0] > 0:
+                relative += slip[i, shape]
+            held += contact_stiffness(relative, normal, depth, body_radius, body_stiffness, friction * load, epsilon)
+    return held
 
 
 @wp.func
@@ -774,10 +809,11 @@ def vertex_gradient(
     points: wp.array2d[wp.vec3], body_displacement: wp.array2d[wp.vec3], normals: wp.array2d[wp.vec3],
     body_radius: float, body_stiffness: float, friction: float, epsilon: float, slip: wp.array2d[wp.vec3],
     barrier_load: wp.array2d[float], pairs: PairPlanes, gradient: wp.array[wp.vec3],
-    drift_stats: wp.array[wp.int32],
+    drift_stats: wp.array[wp.int32], hold: RigidHold,
 ):
     """`barrier_load` (empty = none), `pairs`: the loads the collider barrier carries, for their friction. A vertex
-    at a collider edge gets its plane laid for x here (`rim_planes`), for all that read the planes after."""
+    at a collider edge gets its plane laid for x here (`rim_planes`), for all that read the planes after.
+    `hold`: see `RigidHold`; its anchor starts here (the cloth contact kernels add to it)."""
     i = wp.tid()
     if i == 0 and drift_stats.shape[0] >= 11:
         drift_stats[0] = 0
@@ -804,6 +840,14 @@ def vertex_gradient(
                                        friction, epsilon, slip, barrier_load)
             total += _pair_friction(i, x[i], current[i], friction, epsilon, pairs)
     gradient[i] = total
+    if hold.anchor.shape[0] > 0:
+        held = wp.mat33(0.0)
+        if hold.spring.shape[0] > 0:
+            held = hold.spring[i] * wp.identity(3, float)
+        if points.shape[0] > 0:
+            held += _body_contact_stiffness(i, x[i], current[i], points, body_displacement, normals,
+                                            body_radius, body_stiffness, friction, epsilon, slip, barrier_load)
+        hold.anchor[i] = held
 
 
 @wp.kernel(module="unique", module_options={"enable_backward": False})
@@ -1071,6 +1115,26 @@ def _scatter_stick_gradient(
             wp.atomic_add(gradient, ids[corner], weights[corner] * force)
 
 
+@wp.func
+def _scatter_pair_stiffness(
+    separation: wp.vec3, ids: wp.vec4i, weights: wp.vec4,
+    x: wp.array[wp.vec3], current: wp.array[wp.vec3],
+    radius: float, stiffness: float, friction: float, epsilon: float,
+    table: StickTable, key: wp.vec2i, flip: bool, hold: RigidHold,
+):
+    """Adds a pair's `contact_stiffness` to `hold.anchor`, at each of its vertices by its weight in the pair, if
+    its two sides are different parts of the mesh."""
+    if hold.anchor.shape[0] == 0 or hold.part[ids[0]] == hold.part[ids[2]]:
+        return
+    active, _, load, normal = _contact_load(separation, radius, stiffness)
+    if active and load > 0.0:
+        slip = _pair_slip(ids, weights, x, current, table, key, flip)
+        held = contact_stiffness(slip, normal, radius - wp.length(separation), radius, stiffness,
+                                 friction * load, epsilon)
+        for corner in range(4):
+            wp.atomic_add(hold.anchor, ids[corner], wp.abs(weights[corner]) * held)
+
+
 @wp.kernel(grid_stride=False, module="unique", module_options={"enable_backward": False})
 def cloth_vt_gradient(
     x: wp.array[wp.vec3], current: wp.array[wp.vec3], faces: wp.array2d[wp.int32],
@@ -1080,7 +1144,7 @@ def cloth_vt_gradient(
     radius: float, stiffness: float, friction: float, epsilon: float,
     pair_counts: wp.array[int], drift_stats: wp.array[wp.int32],
     bucket_ends: wp.array[wp.int32], bucket_radius: float,
-    stride: int, table: StickTable, gradient: wp.array[wp.vec3],
+    stride: int, table: StickTable, gradient: wp.array[wp.vec3], hold: RigidHold,
 ):
     vertex_count = vertices.shape[0]
     if pair_counts.shape[0] > 0:
@@ -1099,6 +1163,9 @@ def cloth_vt_gradient(
                     _scatter_stick_gradient(
                         separation, ids, weights, x, current,
                         radius, stiffness, friction, epsilon, table, wp.vec2i(v_id, face), False, gradient)
+                    _scatter_pair_stiffness(
+                        separation, ids, weights, x, current,
+                        radius, stiffness, friction, epsilon, table, wp.vec2i(v_id, face), False, hold)
         pair += stride
 
 
@@ -1110,7 +1177,7 @@ def cloth_ee_gradient(
     radius: float, stiffness: float, friction: float, epsilon: float, edge_epsilon: float,
     pair_counts: wp.array[int], drift_stats: wp.array[wp.int32],
     bucket_ends: wp.array[wp.int32], bucket_radius: float,
-    stride: int, table: StickTable, gradient: wp.array[wp.vec3],
+    stride: int, table: StickTable, gradient: wp.array[wp.vec3], hold: RigidHold,
 ):
     edge_count = first_edges.shape[0]
     if pair_counts.shape[0] > 0:
@@ -1130,6 +1197,9 @@ def cloth_ee_gradient(
                     _scatter_stick_gradient(
                         separation, ids, weights, x, current,
                         radius, stiffness, friction, epsilon, table, key, flip, gradient)
+                    _scatter_pair_stiffness(
+                        separation, ids, weights, x, current,
+                        radius, stiffness, friction, epsilon, table, key, flip, hold)
         row += stride
 
 

@@ -271,6 +271,22 @@ def friction_work(relative: wp.vec3, normal: wp.vec3, load: float, epsilon: floa
 
 
 @wp.func
+def contact_stiffness(relative: wp.vec3, normal: wp.vec3, depth: float, radius: float, stiffness: float,
+                      load: float, epsilon: float):
+    """What a contact `depth` inside its radius holds a vertex with, as a 3 x 3 stiffness: the penalty's
+    curvature along the normal and, across it, friction's force over its slip (`friction_work`'s derivative over
+    the tangential part of `relative`, at the friction limit `load`): the stiffness of friction as a spring on
+    the slip, an upper bound of its curvature. For the rigid-motion step (`solver/rigid_step.py`)."""
+    tangent = relative - wp.dot(relative, normal) * normal
+    distance = wp.length(tangent)
+    along = load / wp.max(distance, epsilon)
+    if distance < epsilon:
+        along = load * (2.0 - distance / epsilon) / epsilon
+    across = 2.0 * stiffness * depth / radius
+    return (across - along) * wp.outer(normal, normal) + along * wp.identity(3, float)
+
+
+@wp.func
 def _cross_contact_pair(
     pair: int,
     n_vt: int,
