@@ -70,6 +70,9 @@ Where things stand:
   DAT and the walk in training (`train.dat`) and inference's ring filter in training (`filter_rings: 1`): both
   tried, both negative (CODE.md) — train with barrier + stick + damping, rings 2, no DAT.
   Not built: plasticity and tets in training. Training data of our own.
+- [ ] Flaky test: `tests/test_collider_barrier.py` failed once in a full-suite run (2026-12-24, after the
+  rigid-step merge, option off) and passed 13 of 13 alone; which test is not known. Its plate bounds are
+  statistical (rebound < 0.46 m with 0.447 seen): find the test and give its bound real margin.
 - [ ] **Contact gaps** (CODE.md "Collider barrier", "Self-contact"): collider edges and corners can be held
   (`solver.barrier_pairs`, opt-in; on in `ballet`, `rigid-trampoline`; thin rod, blade, cube corner, 1 kg plate
   pass), but cloth stretched beyond 2× is still let go, so dancers' hands still cut through skirts for moments
