@@ -21,9 +21,8 @@ Where things stand:
   and 1.1–2.2× faster in 9 of 19 plain-solver scenes (can, cup, beams, jelly, swing-stiff, crumple, trampoline,
   twist); not in sphere (a layer keeps sliding), rigid-trampoline (energy through the MuJoCo coupling), squishy-ball,
   teapot-random, nor the six K = 5 scenes.
-  **Waiting for the owner:** whether to ship that network (it would be a tracked file `checkpoints/…-coarse.pt`,
-  our own weights trained on the SMPL / HOOD / VTO data, in a public repo) and switch those 9 scenes to it —
-  prepared, not merged: commit `1d9a1c8` on branch `worktree-agent-a70890ce18b7b92d8`.
+  Those 9 scenes now run it (`checkpoints/2026-12-23-coarse.pt`, tracked; scene YAML `weights` + `with_weights`).
+  The repo lives at the owner's personal account (`xl0/nedo-experiments`).
 - The aim behind the network work: K = 8 as good as today's K = 15, worth 1.6–1.7× per step on plain scenes.
 
 ## TODO (in priority order)

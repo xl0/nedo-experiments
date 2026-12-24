@@ -5,7 +5,7 @@ Goal: physically plausible, real-time (3080-class) deformable simulation built o
 
 The repo root is a vendored copy of the upstream standalone (github.com/zhojyu/nedo @ 7fdfb8c, Apache-2.0);
 the first commit is pristine upstream, so `git diff 864cf92` = our changes.
-Reports named `out/...` are not in git: they live in the main checkout (`/home/xl0/work/projects/nedo/out/`).
+Reports named `out/...` are not in git: they live in the main checkout's `out/`.
 
 ## Layout
 
@@ -24,8 +24,9 @@ Reports named `out/...` are not in git: they live in the main checkout (`/home/x
   top-level `weights:` (relative to the YAML) and `with_weights:` (`section.key: value` applied before `--set`, only
   when that network runs; `infer.scene_network`, view, step_time). Anything passing a network (`--weights`, eval,
   tests, bench) gets the YAML's plain sections. can, cup, crumple, jelly, trampoline, swing-stiff, twist and both
-  beams name `checkpoints/2026-12-23-coarse.pt` (= `outputs/train-coarse-1m-solver/weights_1000000.pt`, to be
-  copied there) with the stack's settings. The architecture (`network.coarse`) comes with the checkpoint.
+  beams name `checkpoints/2026-12-23-coarse.pt` (ours: the two-level network, soft recipe, trained on the solver we
+  run; `train_coarse_1m_solver.yaml`, 1M steps) with the stack's settings. The architecture (`network.coarse`)
+  comes with the checkpoint.
 - `view.py` — interactive viewer. `examples/scenes.py`, `examples/configs/*.yaml` — 22 scenes; ours: `cup`,
   `crumple`, `can` (plasticity), `jelly`, `trampoline` (cloth + tets), `rigid-trampoline` (+ MuJoCo), `swing-stiff`
   (tri_ke 100 sheet swinging from two corners; for the candidate network, "Stiffer fabric in scenes").
