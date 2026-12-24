@@ -19,7 +19,7 @@ import trimesh
 import viser
 import yaml
 
-from infer import Simulation, load_plan_and_scene, parse_value
+from infer import Simulation, load_plan_and_scene, parse_value, scene_network
 from nedo.config import TetMaterial, resolve_device
 from nedo.energy import StitchEnergy
 from nedo.energy.grab import GrabEnergy
@@ -113,7 +113,8 @@ class Viewer:
         """Build the scene of `config_path` with `overrides` and switch to it: simulation, display meshes and, for a
         new config, the parameter fields and the camera. If building raises, the running scene is left as it is."""
         args = self.args
-        plan, config, scene = load_plan_and_scene(config_path, resolve_device(), overrides)
+        weights, scene_sets = scene_network(config_path, args.weights)
+        plan, config, scene = load_plan_and_scene(config_path, resolve_device(), [*scene_sets, *overrides])
         parameters = scene_parameters(plan, config, scene)
         probe = None
         if args.probe > 0 and not plan.get("deformable_body") and "body_motion" not in plan:
@@ -121,7 +122,7 @@ class Viewer:
             centre = (low + high) / 2
             centre[1] = high[1] + args.probe + 0.05
             probe = add_probe(scene, args.probe, centre, PROBE_SPEED * config.physics.dt)
-        sim = Simulation(plan, config, scene, args.weights.resolve())
+        sim = Simulation(plan, config, scene, weights)
 
         # Mouse pulling needs the plain solver: the co-simulation solvers evaluate the energy themselves.
         grab = None
@@ -324,7 +325,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, default=Path(__file__).parent / "examples/configs/crumple.yaml",
                         help="Scene to start with; the panel offers every config in the same directory")
-    parser.add_argument("--weights", type=Path, default=Path(__file__).parent / "checkpoints/2026-12-08.pt")
+    parser.add_argument("--weights", type=Path,
+                        help="Network for every scene (default: each scene's `weights` with its `with_weights` "
+                             "settings, else the released network)")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--fps", type=float, default=60.0, help="Display frames per second")

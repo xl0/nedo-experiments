@@ -113,6 +113,25 @@ def load_plan_and_scene(path: Path, device: torch.device, overrides=()):
     return plan, config, scene
 
 
+RELEASED_WEIGHTS = Path(__file__).resolve().parent / "checkpoints/2026-12-08.pt"
+
+
+def scene_network(config_path: Path, given: Path | None = None) -> tuple[Path, list[str]]:
+    """The network a scene runs with and the overrides that go with it. A scene YAML may name its own network with a
+    top-level `weights` (a path relative to the YAML) and `with_weights` ({"section.key": value}: settings for that
+    network only); without, the released network. `given` (a command line's) wins; the scene's settings then apply
+    only if it is the scene's own network, so tools that pass a network get the YAML's plain settings.
+    The architecture (`network.coarse`, ...) comes with the checkpoint, not from the YAML."""
+    plan = yaml.safe_load(Path(config_path).read_text()) or {}
+    own = (Path(config_path).parent / plan["weights"]).resolve() if "weights" in plan else RELEASED_WEIGHTS
+    if given is not None and Path(given).resolve() != own:
+        if "weights" in plan:
+            print(f"note: {Path(config_path).name} is set up for {own.name}; running {Path(given).name} with the "
+                  f"YAML's settings, not its `with_weights`", flush=True)
+        return Path(given).resolve(), []
+    return own, [f"{key}={value}" for key, value in (plan.get("with_weights") or {}).items()]
+
+
 @torch.no_grad()
 def compute_metrics(state, model, solver, joint_body, body, terms, dt, elapsed):
     ratio = model.edge_ratios(state.positions)
@@ -351,10 +370,11 @@ class Simulation:
         return terms
 
 
-def run_rollout(config_path: Path, checkpoint_path: Path, output_dir: Path, *,
+def run_rollout(config_path: Path, checkpoint_path: Path | None, output_dir: Path, *,
                 collision_backend=None, deformable_body: DeformableBodyConfig | bool | None = None, overrides=()):
     path = config_path.resolve()
-    checkpoint_path = checkpoint_path.resolve()
+    checkpoint_path, scene_sets = scene_network(path, checkpoint_path)
+    overrides = [*scene_sets, *overrides]
     plan, config, scene = load_plan_and_scene(path, resolve_device(), overrides)
     if collision_backend is not None:
         config = replace(config, solver=replace(config.solver, collision_backend=collision_backend))
@@ -429,7 +449,9 @@ def run_rollout(config_path: Path, checkpoint_path: Path, output_dir: Path, *,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--weights", type=Path, required=True, help="Model weights checkpoint")
+    parser.add_argument("--weights", type=Path,
+                        help="Model weights checkpoint (default: the scene's `weights` with its `with_weights` "
+                             "settings, else the released network)")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--collision-backend", choices=("grid", "counting"), help="Override solver.collision_backend")
     parser.add_argument("--deformable-body", action=argparse.BooleanOptionalAction, default=None,

@@ -1,4 +1,13 @@
 base_config: ../../config.yaml
+# The two-level network (soft recipe) with the extrapolated start and the step-scale raise, at K = 10 instead of 30.
+# Not without the extrapolated start: with this network the released can then speeds up (0.04-0.28 m/s in 4 of 16
+# runs; out/eval/stack-scenes-report.md). It buckles into another shape than the converged run, as K = 30 does.
+# `with_weights` applies only with this network: `--weights` naming another runs the settings below.
+weights: ../../checkpoints/2026-12-23-coarse.pt
+with_weights:
+  solver.iterations: 10
+  solver.initialization: extrapolated
+  solver.scale_raise: 6
 material:
   density: 0.3
   tri_ke: 200.0

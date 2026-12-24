@@ -1,8 +1,16 @@
 base_config: ../../config.yaml
 # A 0.5 m sheet of a stiffer fabric (tri_ke 100: Y = 267 N/m, 10x the other scenes), pinned at two adjacent corners,
-# released horizontal. Made for the two-level stiff network (CODE.md "Stiffer fabric in scenes"):
-#   infer.py --config examples/configs/swing-stiff.yaml --weights outputs/train-coarse-stiff-1m-solver/weights_1000000.pt
-# With the released network at K = 15 it swings ~20 % slow and gains energy (at K = 8 it flies up past its start).
+# released horizontal. With the released network at K = 15 it swings ~20 % slow (CODE.md "Stiffer fabric in scenes").
+# The two-level network (soft recipe) with the extrapolated start and the step-scale raise at K = 10: period within
+# 3 % of the converged one (K = 120), its first return height; at K = 8 it returns too high
+# (out/eval/stack-scenes-report.md).
+# The stiff-recipe two-level network (outputs/train-coarse-stiff-1m-solver) matches K = 120 closer still.
+# `with_weights` applies only with this network.
+weights: ../../checkpoints/2026-12-23-coarse.pt
+with_weights:
+  solver.iterations: 10
+  solver.initialization: extrapolated
+  solver.scale_raise: 6
 material:
   density: 0.2
   tri_ke: 100.0

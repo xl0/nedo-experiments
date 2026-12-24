@@ -1,4 +1,11 @@
 base_config: ../../config.yaml
+# The two-level network (soft recipe) with the extrapolated start and the step-scale raise, at K = 8: closer to the
+# K = 60 run than the released network at 12 (out/eval/stack-scenes-report.md). `with_weights` applies only with it.
+weights: ../../checkpoints/2026-12-23-coarse.pt
+with_weights:
+  solver.iterations: 8
+  solver.initialization: extrapolated
+  solver.scale_raise: 6
 material:
   density: 1000.0
   young_modulus: 100000.0

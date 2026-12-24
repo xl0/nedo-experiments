@@ -20,7 +20,12 @@ Reports named `out/...` are not in git: they live in the main checkout (`/home/x
 - `train.py` / `nedo/train` — upstream's cloth-only training plus our options. Data in `ext/datasets/`
   (`prepare_data.py`). Recipes: the `train*.yaml` at the root ("Training: recipes and options").
 - `checkpoints/2026-12-08.pt` — released network, still the default; `2026-12-05.pt` the older release.
-  Our networks: the main checkout's `outputs/<run>/weights_1000000.pt`.
+  Our networks: the main checkout's `outputs/<run>/weights_1000000.pt`. A scene YAML may name its own network:
+  top-level `weights:` (relative to the YAML) and `with_weights:` (`section.key: value` applied before `--set`, only
+  when that network runs; `infer.scene_network`, view, step_time). Anything passing a network (`--weights`, eval,
+  tests, bench) gets the YAML's plain sections. can, cup, crumple, jelly, trampoline, swing-stiff, twist and both
+  beams name `checkpoints/2026-12-23-coarse.pt` (= `outputs/train-coarse-1m-solver/weights_1000000.pt`, to be
+  copied there) with the stack's settings. The architecture (`network.coarse`) comes with the checkpoint.
 - `view.py` — interactive viewer. `examples/scenes.py`, `examples/configs/*.yaml` — 22 scenes; ours: `cup`,
   `crumple`, `can` (plasticity), `jelly`, `trampoline` (cloth + tets), `rigid-trampoline` (+ MuJoCo), `swing-stiff`
   (tri_ke 100 sheet swinging from two corners; for the candidate network, "Stiffer fabric in scenes").
@@ -46,7 +51,7 @@ Reports named `out/...` are not in git: they live in the main checkout (`/home/x
 ```
 export CUDA_VISIBLE_DEVICES=1 TRITON_CACHE_DIR=$HOME/.cache/triton   # GPU 1 is ours (0 trains); ~/.triton is read-only
 PY=.venv/bin/python
-$PY bench/run_standalone.py --render crumple        # or: $PY infer.py --config ... --weights checkpoints/2026-12-08.pt --output ...
+$PY bench/run_standalone.py --render crumple        # or: $PY infer.py --config ... [--weights CKPT] --output ...
 $PY tests/run.py                                     # every test file, timed; or: tests/run.py friction rigid
 $PY bench/step_time.py --b-root ../other-worktree    # step time A/B; takes the GPU 1 lock itself
 $PY bench/eval_network.py --weights CKPT --out DIR   # network / engine score
@@ -593,8 +598,9 @@ raise. Not tested: BDF2, viewer grab.
   `can` accelerates along the ground (to 0.8–1.2 m/s at K = 30; scaling the extrapolation does not help), cup and
   crumple settle ~10× slower. Adaptive keeps velocity, extrapolated keeps acceleration. With the two-level networks
   it is the other way round for can and cup ("The full stack in the scenes"), but squishy-ball's tentacles flicker.
-- Per scene (released network): only `beam-mass-ratio` qualifies (K 15 → 12, set in its YAML; 0.706 → 0.592 ms).
-  Not: sphere, trampoline, rigid-trampoline, jelly, squishy-ball, teapot-random (NaN), beam-stiffness-ratio, twist.
+- Per scene (released network): only `beam-mass-ratio` qualified (K 15 → 12; 0.706 → 0.592 ms). Not: sphere,
+  trampoline, rigid-trampoline, jelly, squishy-ball, teapot-random (NaN), beam-stiffness-ratio, twist. With the
+  two-level network it is in the YAMLs of 9 scenes ("The full stack in the scenes").
 - Tried, dropped: per-vertex guards (clamps, force gates, contact skips); a step-scale reset on the first step after
   rest (1.2–3× better on 3 kick cases, 1.3–1.4× worse on swing-100).
 

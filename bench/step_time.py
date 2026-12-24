@@ -4,7 +4,8 @@ sets of overrides.
   step_time.py [--scenes sphere,crumple] [--runs 6] [--set solver.iterations=8 ...]    table for this tree
   step_time.py --a-root /tree/before --b-root /tree/after [--runs 6]                    A/B: code
   step_time.py --b-set solver.initialization=extrapolated                               A/B: overrides
-  step_time.py --b-set weights=/abs/path/weights.pt         A/B: networks (default: the tree's checkpoints/2026-12-08.pt)
+  step_time.py --b-set weights=/abs/path/weights.pt         A/B: networks (default: the scene YAML's `weights`
+                                                            and `with_weights`, else checkpoints/2026-12-08.pt)
   step_time.py --b-root .                                                               A vs A: the resolution
   step_time.py --report out.json                                                        print a --json file again
 
@@ -78,12 +79,18 @@ def worker(root: Path, scene_name: str, overrides: list[str]):
     sys.path[0] = str(root)
     os.chdir(root)
     import torch
+    import yaml
     from infer import Simulation, load_plan_and_scene
 
     weights = [o[len("weights="):] for o in overrides if o.startswith("weights=")]
     overrides = [o for o in overrides if not o.startswith("weights=")]
-    plan, config, scene = load_plan_and_scene(root / f"examples/configs/{scene_name}.yaml", torch.device("cuda"),
-                                              overrides)
+    path = root / f"examples/configs/{scene_name}.yaml"
+    # the scene's own network and its settings, as infer.scene_network (inline: trees without it are timed too)
+    own = yaml.safe_load(path.read_text())
+    if not weights and "weights" in own:
+        weights = [path.parent / own["weights"]]
+        overrides = [f"{k}={v}" for k, v in (own.get("with_weights") or {}).items()] + overrides
+    plan, config, scene = load_plan_and_scene(path, torch.device("cuda"), overrides)
     sim = Simulation(plan, config, scene, Path(weights[-1]) if weights else root / "checkpoints/2026-12-08.pt")
     dt = sim.dt
     total = plan.get("steps", int(math.floor(float(scene.times[-1] - scene.times[0]) / dt + 1e-7)))

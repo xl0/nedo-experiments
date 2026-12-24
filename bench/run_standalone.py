@@ -37,7 +37,7 @@ def sample(uuid, pid_tree, stop, hits, mem):
 
 
 p = argparse.ArgumentParser()
-p.add_argument("--weights", default="checkpoints/2026-12-08.pt")
+p.add_argument("--weights", help="default: each scene's own (its YAML's `weights`, else the released network)")
 p.add_argument("--out", default="outputs")
 p.add_argument("--render", action="store_true")
 p.add_argument("--extra", default="", help="extra infer.py args")
@@ -59,7 +59,8 @@ for name in a.names:
     iters = (plan.get("solver") or {}).get("iterations", base["solver"]["iterations"])
     log = open(out.parent / f"{name}{a.tag}.log", "w")
     t0 = time.monotonic()
-    proc = subprocess.Popen([sys.executable, "infer.py", "--config", str(cfg), "--weights", a.weights,
+    proc = subprocess.Popen([sys.executable, "infer.py", "--config", str(cfg),
+                             *(["--weights", a.weights] if a.weights else []),
                              "--output", str(out), *a.extra.split()], cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
     stop, hits, mem = threading.Event(), [], []
     th = threading.Thread(target=sample, args=(uuid, [proc.pid], stop, hits, mem))
