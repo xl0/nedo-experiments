@@ -69,12 +69,12 @@ Where things stand:
   DAT and the walk in training (`train.dat`) and inference's ring filter in training (`filter_rings: 1`): both
   tried, both negative (CODE.md) — train with barrier + stick + damping, rings 2, no DAT.
   Not built: plasticity and tets in training. Training data of our own.
-- [ ] Flaky test: `tests/test_collider_barrier.py` failed once in a full-suite run (2026-12-24, after the
-  rigid-step merge, option off) and passed 13 of 13 alone; which test is not known. Its plate bounds are
-  statistical (rebound < 0.46 m with 0.447 seen): find the test and give its bound real margin.
+- [ ] Defect (`solver.barrier_pairs`): a 1 kg plate dropped on a pinned sheet gets a sheet vertex above its
+  bottom face in 10 of 150 runs and goes through in 3 (the same before the rigid-step merge); the sheet is
+  stretched past 2× there and let go. The test asserts the 0.2 kg plate only.
 - [ ] **Contact gaps** (CODE.md "Collider barrier", "Self-contact"): collider edges and corners can be held
-  (`solver.barrier_pairs`, opt-in; on in `ballet`, `rigid-trampoline`; thin rod, blade, cube corner, 1 kg plate
-  pass), but cloth stretched beyond 2× is still let go, so dancers' hands still cut through skirts for moments
+  (`solver.barrier_pairs`, opt-in; on in `ballet`, `rigid-trampoline`; thin rod, blade, cube corner, 0.2 kg
+  plate pass), but cloth stretched beyond 2× is still let go, so dancers' hands still cut through skirts for moments
   (the cloth around a fast hand does not follow at K = 5: a solver limit, not a contact one). To make it the
   default: `franka` must not stretch more with it (what is left after the fixes: unknown; start from putting cut
   pairs back, and from pairs of two components on one edge); the plate without friction gains energy; step time

@@ -167,10 +167,11 @@ triangles):
   edges cut on the way) → hangs on the rod / is lifted by the blade, 0 cuts.
 - Cube corner under the middle of a cell: 30–40 edges + 16–21 collider edges through at the end → 0.
 - 5 mm MuJoCo plate dropped flat from 0.45 m on a pinned sheet: 0.2 kg caught with 144–236 cuts → none in any
-  frame (12 runs of 12); 1 kg went through → caught (lowest 8 cm above ground), 13–52 cuts around the lowest
-  point in every run (sheet at 2.1–3.1×, let go). Rebounds decay (first: 0.2 kg 0.34–0.42 m, 1 kg 0.34–0.447; off
+  frame (12 runs of 12); 1 kg went through → mostly caught (lowest 8 cm above ground), 13–52 cuts around the
+  lowest point in every run (sheet at 2.1–3.1×, let go), a vertex above the plate's bottom face in 10 of 150
+  runs and the plate through the sheet in 3. Rebounds decay (first: 0.2 kg 0.34–0.42 m, 1 kg 0.34–0.447; off
   0.444–0.450 at 0.2 kg). **Without friction** 0.41–0.47: up to 9 % more energy than the drop gives (off
-  0.443–0.445): the planes laid per hold do some work. Open. The test asserts 0 cuts at 0.2 kg, < 80 at 1 kg.
+  0.443–0.445): the planes laid per hold do some work. Open. The test asserts the 0.2 kg plate only (0 cuts).
 - **On: `rigid-trampoline`** (4 runs each): ends with 27–42 cuts by the box in every run → 0 in every run; peak
   stretch 2.5–2.8 → 1.8–2.3.
 - **On: `ballet`** (8 and 16 runs): ends caught (edges beyond 2× or cuts in the last frame) 6 of 8 → 3 of 16;
