@@ -108,10 +108,11 @@ class SolverConfig:
     # 0 = the network's own +1. Opt-in (6 is what was evaluated): single landing / sliding cases get worse at K <= 8.
     scale_raise: float = 0.0
     # Rigid-motion step (`solver/rigid_step.py`): every iteration, before the network's move, each connected part
-    # of the mesh takes the Newton step of its rigid motion (inertia plus the stiffness of what holds it from
-    # outside: contact, friction, attachments; within what its pins leave); a time step's last update leaves no
-    # rigid motion in the bodies nothing holds, and the start guess turns a body by a proper rotation. Opt-in:
-    # +14-19 % per step, and garments and soft stacks solve worse with it (CODE.md). Plain solver only.
+    # of the mesh that touches no other part takes the Newton step of its rigid motion (inertia plus the stiffness
+    # of what holds it from outside: collider contact, friction, attachments; within what its pins leave); a time
+    # step's last update leaves no rigid motion in the bodies nothing holds, and the start guess turns a body by a
+    # proper rotation. Opt-in: it costs per step, and garments and soft cloth closing a contact solve worse with
+    # it (CODE.md, "Rigid-motion step"). Plain solver only.
     rigid_step: bool = False
     # The collider barrier also holds cloth edges off sharp collider edges and faces off pointed corners
     # (`collision.body.edge_planes`): parts thinner than a cell no longer get between vertices. Opt-in, per scene:

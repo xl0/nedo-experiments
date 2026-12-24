@@ -11,15 +11,16 @@ the turns about one pinned point, the turn about a line of pins, or none (then i
 
 Per iteration, from the gradient g at x (`RigidStep.__call__`):
     A q = -J^T g,   A = sum_i J_i^T W_i J_i,   W_i = m_i / h^2 + K_i,   J_i q = t + w x (x_i - o)
-K_i is what the gradient kernels leave in `RigidHold`: attachment springs and, per contact with a collider, the
-penalty's curvature along the normal and friction's stiffness across it (`contact_stiffness`), in `anchor`; the
-same per contact with another part of the mesh, in `pairs`, which counts twice: bodies in mutual contact are
-solved one by one, each against the others where they are, and all move at once, so a body's block is taken with
-the size of its coupling added (the diagonal plus the off-diagonal's size: once, two bodies in contact overshoot
-each other). The vertices move by q's translation and rotation, and the network is given the gradient predicted
-there, g + (M / h^2 + anchor) J q (not the pairs: where the other body goes is not known), so it solves what is
-left: one gradient evaluation per iteration, one DAT truncation of both moves together. The network's history
-holds its own share of the move.
+K_i is what the gradient kernels leave in `RigidHold.anchor`: attachment springs and, per contact with a collider,
+the penalty's curvature along the normal and friction's stiffness across it (`contact_stiffness`). The vertices
+move by q's translation and rotation, and the network is given the gradient predicted there, g + (M / h^2 + K) J q,
+so it solves what is left: one gradient evaluation per iteration, one DAT truncation of both moves together. The
+network's history holds its own share of the move.
+
+A body that touches another part of the mesh (`RigidHold.pairs`) takes no step in that iteration: its rigid
+motion is coupled to the other body's, and solving each against the others where they are (with the contact's
+stiffness in the matrix, once or twice) overshoots: stacks of sheets solved 1.2-4.5 x worse, a light sheet between
+two heavy balls thrown up at 4 m/s (jelly, 7 of 26 runs at K = 30-120).
 
 The network's updates carry rigid motion of their own (a tenth to most of an update, mass-weighted). The next
 iteration's step takes it back; `project` takes it out of a time step's last update for the bodies nothing holds,
@@ -45,7 +46,7 @@ from ..energy.kernels import RigidHold
 from ..warp_utils import KernelLauncher, from_torch, warp_stream
 
 FREE, POINT, AXIS = 0, 1, 2  # what a body's pins leave: all six motions, turns about a point, turns about a line
-_SUMS = 27  # A's blocks tt (6, upper triangle), tw (9), ww (6) and the right-hand side (6)
+_SUMS = 28  # A's blocks tt (6, upper triangle), tw (9), ww (6), the right-hand side (6); the load of other parts
 vec27d = wp.types.vector(length=27, dtype=wp.float64)
 
 
@@ -53,7 +54,7 @@ vec27d = wp.types.vector(length=27, dtype=wp.float64)
 def _reduce(X, G, MASS, ANCHOR, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.constexpr, HELD: tl.constexpr):
     """One program per tile of TILES = (first, end, origin vertex): the vertices ORDER[first:end] of one body.
     PART[tile] = their sums of A = J^T W J and of -J^T g, with J q = t + w x r, r from the body's origin
-    vertex, and W = m inertia, + ANCHOR if HELD >= 1, + 2 PAIRS if HELD == 2."""
+    vertex, and W = m inertia, + ANCHOR if HELD >= 1; last, their sum of PAIRS if HELD == 2 (else 0)."""
     pid = tl.program_id(0)
     first = tl.load(TILES + 3 * pid)
     end = tl.load(TILES + 3 * pid + 1)
@@ -61,6 +62,7 @@ def _reduce(X, G, MASS, ANCHOR, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.con
     slots = first + tl.arange(0, ROWS)
     valid = slots < end
     rows = tl.load(ORDER + slots, valid, 0)
+    # (float32: in float64 these sums cost 13-34 % of a step; `_resolved` drops what they cannot resolve)
     rx = tl.load(X + rows * 3, valid, 0.0) - tl.load(X + origin * 3)
     ry = tl.load(X + rows * 3 + 1, valid, 0.0) - tl.load(X + origin * 3 + 1)
     rz = tl.load(X + rows * 3 + 2, valid, 0.0) - tl.load(X + origin * 3 + 2)
@@ -78,18 +80,15 @@ def _reduce(X, G, MASS, ANCHOR, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.con
         w11 += tl.load(ANCHOR + rows * 9 + 4, valid, 0.0)
         w12 += tl.load(ANCHOR + rows * 9 + 5, valid, 0.0)
         w22 += tl.load(ANCHOR + rows * 9 + 8, valid, 0.0)
-    if HELD == 2:
-        w00 += 2.0 * tl.load(PAIRS + rows * 9, valid, 0.0)
-        w01 += 2.0 * tl.load(PAIRS + rows * 9 + 1, valid, 0.0)
-        w02 += 2.0 * tl.load(PAIRS + rows * 9 + 2, valid, 0.0)
-        w11 += 2.0 * tl.load(PAIRS + rows * 9 + 4, valid, 0.0)
-        w12 += 2.0 * tl.load(PAIRS + rows * 9 + 5, valid, 0.0)
-        w22 += 2.0 * tl.load(PAIRS + rows * 9 + 8, valid, 0.0)
     # W S, with S = skew(r): w x r = -S w
     s00, s01, s02 = w01 * rz - w02 * ry, w02 * rx - w00 * rz, w00 * ry - w01 * rx
     s10, s11, s12 = w11 * rz - w12 * ry, w12 * rx - w01 * rz, w01 * ry - w11 * rx
     s20, s21, s22 = w12 * rz - w22 * ry, w22 * rx - w02 * rz, w02 * ry - w12 * rx
-    out = PART + 27 * pid
+    out = PART + 28 * pid
+    touch = m * 0.0
+    if HELD == 2:
+        touch = tl.load(PAIRS + rows, valid, 0.0)
+    tl.store(out + 27, tl.sum(touch, 0))
     tl.store(out + 0, tl.sum(w00, 0))
     tl.store(out + 1, tl.sum(w01, 0))
     tl.store(out + 2, tl.sum(w02, 0))
@@ -122,6 +121,38 @@ def _reduce(X, G, MASS, ANCHOR, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.con
     tl.store(out + 26, tl.sum((ry * gx - rx * gy), 0))
 
 
+@wp.func
+def _resolved(a: wp.mat33d, scale: wp.vec3d, b: wp.vec3d):
+    """x of a x = b for a symmetric a, by LDL^T, with an unknown left at zero if its pivot is below 1e-4 of its
+    `scale`. For the turn of a body: a = what resists the turn once the body may also shift (the ww block less
+    the shift's part), scale = the ww block's diagonal. Both come from float32 sums (`_reduce`), so a pivot that
+    small is not resolved: a body held at one spot by a contact far stiffer than its inertia turns about it
+    against its inertia alone; that turn is left to the network."""
+    tiny = wp.float64(1.0e-4)
+    zero = wp.float64(0.0)
+    d0 = a[0, 0]
+    k0 = zero
+    if d0 > tiny * scale[0]:
+        k0 = wp.float64(1.0) / d0
+    l10 = a[1, 0] * k0
+    l20 = a[2, 0] * k0
+    d1 = a[1, 1] - l10 * a[1, 0]
+    k1 = zero
+    if d1 > tiny * scale[1]:
+        k1 = wp.float64(1.0) / d1
+    l21 = (a[2, 1] - l20 * a[1, 0]) * k1
+    d2 = a[2, 2] - l20 * a[2, 0] - l21 * (a[2, 1] - l20 * a[1, 0])
+    k2 = zero
+    if d2 > tiny * scale[2]:
+        k2 = wp.float64(1.0) / d2
+    y1 = b[1] - l10 * b[0]
+    y2 = b[2] - l20 * b[0] - l21 * y1
+    x2 = y2 * k2
+    x1 = y1 * k1 - l21 * x2
+    x0 = b[0] * k0 - l10 * x1 - l20 * x2
+    return wp.vec3d(x0, x1, x2)
+
+
 @wp.kernel(enable_backward=False)
 def _rigid_solve(
     x: wp.array[wp.vec3], kind: wp.array[wp.int32], origin: wp.array[wp.int32], second: wp.array[wp.int32],
@@ -130,15 +161,18 @@ def _rigid_solve(
 ):
     """motion[b] = (t, w): the Newton step of body b's rigid motion from the sums of its tiles (`_reduce`;
     tiles[b] = first tile, count), within what its pins leave, shortened so that no vertex moves farther than
-    `limit`. A body whose matrix is not positive definite (its vertices on a line) does not move.
-    `unheld` (empty = all bodies move): per body, the trace of its matrix's tt block if nothing holds it (3 x its
+    `limit`. A turn that the sums do not resolve is not taken (`_resolved`). A body under load from another part
+    of the mesh does not move.
+    `unheld` (empty = all others move): per body, the trace of its matrix's tt block if nothing holds it (3 x its
     mass x inertia); a body with more, i.e. held by a contact or an attachment, does not move."""
     b = wp.tid()
     s = vec27d()
+    touch = float(0.0)
     for tile in range(tiles[b][0], tiles[b][0] + tiles[b][1]):
         for k in range(27):
             s[k] += wp.float64(part[tile, k])
-    if unheld.shape[0] > 0 and s[0] + s[3] + s[5] > wp.float64(1.0001 * unheld[b]):
+        touch += part[tile, 27]
+    if touch > 0.0 or (unheld.shape[0] > 0 and s[0] + s[3] + s[5] > wp.float64(1.0001 * unheld[b])):
         motion[b, 0] = wp.vec3(0.0)
         motion[b, 1] = wp.vec3(0.0)
         return
@@ -149,20 +183,18 @@ def _rigid_solve(
     torque = wp.vec3d(s[24], s[25], s[26])
     shift = wp.vec3d()
     turn = wp.vec3d()
+    scale = wp.vec3d(aww[0, 0], aww[1, 1], aww[2, 2])
     if kind[b] == AXIS:  # one unknown: the turn about the line through two pins
         line = wp.vec3d(wp.normalize(x[second[b]] - x[origin[b]]))
         over = wp.dot(line, aww * line)
         if over > wp.float64(0.0):
             turn = line * (wp.dot(line, torque) / over)
     elif kind[b] == POINT:  # turns about the pin only
-        if wp.determinant(aww) > wp.float64(0.0):
-            turn = wp.inverse(aww) * torque
+        turn = _resolved(aww, scale, torque)
     elif wp.determinant(att) > wp.float64(0.0):
         inverse = wp.inverse(att)
-        schur = aww - wp.transpose(atw) * inverse * atw
-        if wp.determinant(schur) > wp.float64(0.0):
-            turn = wp.inverse(schur) * (torque - wp.transpose(atw) * (inverse * force))
-            shift = inverse * (force - atw * turn)
+        turn = _resolved(aww - wp.transpose(atw) * inverse * atw, scale, torque - wp.transpose(atw) * (inverse * force))
+        shift = inverse * (force - atw * turn)
     t = wp.vec3(shift)
     w = wp.vec3(turn)
     farthest = wp.length(t) + wp.length(w) * reach[b]
@@ -305,22 +337,24 @@ class RigidStep:
         self.sums = torch.zeros((max(len(tiles), 1), _SUMS), device=device)
         self.motion = model.rest.new_zeros((max(self.count, 1), 2, 3))
         self.anchor = model.rest.new_zeros((n, 3, 3))
-        self.pairs = model.rest.new_zeros((n if part.max() > 0 else 0, 3, 3))  # (a mesh of one part has none)
-        self.held = 2 if len(self.pairs) else 1  # `_reduce`'s HELD with the hold in the matrix
+        self.pairs = model.rest.new_zeros(n if part.max() > 0 else 0)  # (a mesh of one part has none)
+        self.held = 2 if len(self.pairs) else 1  # `_reduce`'s HELD in the iterations
         self.limit = float(solver.dat.radius) if solver.dat is not None else 1.0e30
-        # ... and of the motion taken out of a time step's last update, which DAT does not see
-        self.settle = 0.1 * min(model.config.body_contact_radius, model.config.cloth_contact_radius)
+        # ... and of the motion taken out of a time step's last update, which DAT does not see: only bodies that
+        # nothing holds get it, so what they could run into is a contact radius away or more
+        self.settle = 0.5 * min(model.config.body_contact_radius, model.config.cloth_contact_radius)
         hold = RigidHold()  # a new one: launch descriptors cache structs by identity
         hold.part = from_torch(self.part)
         hold.spring = from_torch(spring)
         hold.anchor = from_torch(self.anchor, dtype=wp.mat33)
-        hold.pairs = from_torch(self.pairs, dtype=wp.mat33)
+        hold.pairs = from_torch(self.pairs)
         self._spring = spring
         self.energy.rigid_hold = hold
 
     def _motion(self, positions, gradient, held, limit, free_only=False):
-        """self.motion = each body's rigid step from `gradient` at `positions`; `held`: with the hold (`anchor`,
-        `pairs`) in the matrix; `free_only`: none for a body that a contact or an attachment holds."""
+        """self.motion = each body's rigid step from `gradient` at `positions`; `held`: with the hold (`anchor`)
+        in the matrix and none for a body that touches another; `free_only`: none for a body that a contact or
+        an attachment holds either."""
         inertia = 1.0 / self.energy.inertia_dt ** 2
         _reduce[(len(self.tiles),)](
             positions, gradient, self.model.vertex_mass, self.anchor, self.pairs, self.order, self.tiles,

@@ -10,7 +10,8 @@ Reports named `out/...` are not in git: they live in the main checkout (`/home/x
 ## Layout
 
 - `nedo/` — the engine. `solver/` (`solver.py` `Solver`, eager; `graph.py` `IterationGraph`, the captured step;
-  `deformable_body.py`, `joint_body.py`: co-simulated body solvers), `nn/` (`network.py` PyTorch network incl.
+  `rigid_step.py` `RigidStep`, the bodies' rigid-motion step; `deformable_body.py`, `joint_body.py`:
+  co-simulated body solvers), `nn/` (`network.py` PyTorch network incl.
   `CoarseLevel`; `fused.py` FP16 Triton inference), `collision/` (`dat.py`; `body.py` collider queries + barrier;
   `joint.py` co-sim detector), `energy/`, `train/` (`batch.py` training step, `pool.py`, `runner.py`), `rigid.py`
   (MuJoCo), `warp_utils.py` (capture streams, `no_gc`).
@@ -23,7 +24,7 @@ Reports named `out/...` are not in git: they live in the main checkout (`/home/x
 - `view.py` — interactive viewer. `examples/scenes.py`, `examples/configs/*.yaml` — 22 scenes; ours: `cup`,
   `crumple`, `can` (plasticity), `jelly`, `trampoline` (cloth + tets), `rigid-trampoline` (+ MuJoCo), `swing-stiff`
   (tri_ke 100 sheet swinging from two corners; for the candidate network, "Stiffer fabric in scenes").
-- `tests/test_*.py` — 16 plain-python files (no pytest installed; pytest-compatible); `tests/run.py` runs them, a
+- `tests/test_*.py` — 17 plain-python files (no pytest installed; pytest-compatible); `tests/run.py` runs them, a
   process per file, timed. `test_integrator` / `test_crossings` import `bench/model_dynamics.py` / `bench/crossings.py`.
 - `bench/` — `step_time.py` (timing, "Measurements"); `eval_network.py`, `eval_states.py` (score, "Network
   evaluation"); `residual_anatomy.py` ("What limits convergence"); `dat_audit.py` (how often DAT cuts); `crossings.py ROLLOUT_DIR... [--body N]` (edges
@@ -32,6 +33,7 @@ Reports named `out/...` are not in git: they live in the main checkout (`/home/x
   reports in `out/model/`); `run_standalone.py` (whole runs + renders, not for timing), `shape_report.py`,
   `mixed_report.py`; `stiff_scenes.py` (scenes at tri_ke 30–300 × networks × K against a converged reference);
   `stack_scenes.py` (every plain-solver scene: today's setting vs the stack vs K = 60; side-by-side videos);
+  `rigid_bodies.py` (a bare sheet spinning, tumbling, hinged: few iterations against the converged steps);
   `bench_newton.py`, `newton_sphere_layers.py` (newton-neural comparison only).
 - `.venv/` (gitignored) — built by `./setup_env.sh` from `requirements.lock` (torch 2.14.1+cu126, warp 1.18.0,
   triton 3.8.0, viser 1.1.1, mujoco-core 4.2.0, …) on a uv-managed CPython 3.14.8 in `.python/` (Triton needs the
@@ -66,6 +68,8 @@ all it can raise in an iteration, the raise is what a secant along the last move
 (`IterationGraph`: one CUDA graph per step, GPU-resident across steps; anything per step must be a captured kernel,
 host code does not run there), and the co-sim solvers (`DeformableBody`, `JointBody`). Most of our features are
 plain `Solver` (eager + graph) only; see "Known open defects" for what the co-sim solvers lack.
+With `solver.rigid_step` (opt-in) every body's rigid motion is solved in closed form before the network's move
+("Rigid-motion step").
 
 **CUDA graph rules** (each learned from a crash):
 - Destroying a graph frees the cuBLAS workspaces of its capture stream, which other graphs captured on that stream
@@ -678,6 +682,107 @@ after rest at +1 per iteration, is what `solver.scale_raise` shortens, above; it
   Training fixes (8e139eb, reverted in bc72b97): straight-through floor + 5 % of frames started at the floor, also at
   10× LR and with slide episodes: repair neither d2 nor two-level stiff; the plain network's can runs away at K = 5.
 
+## Rigid-motion step (`solver.rigid_step`, ours, opt-in; `nedo/solver/rigid_step.py`, report `out/model/rigid-step.md`)
+
+The network is poor at whole-body motion (one hop per iteration, one step scale per group): a stiff sheet swings
+slow, bodies in frictional contact drift, free bodies lose their momenta. A body's rigid motion has a closed
+form, because elastic energy does not change under it: within the rigid motions the step's Hessian is M / h² plus
+what holds the body from outside. With the option, per body (a connected part of the mesh; stitches connect):
+- **Which motions**: those its pins leave. No pin: all six; pins at one point: the turns about it; pins on a line:
+  the turn about it; pins spanning a plane: none (no body: `twist`, the beams, a pinned trampoline sheet).
+- **Every iteration**, from the gradient g: A q = −Jᵀg, A = Σ Jᵀ(m/h² + K)J over the body's vertices (6 × 6,
+  about one of its vertices), applied as a translation and a proper rotation. K = what holds a vertex, written
+  by the gradient kernels (`RigidHold.anchor`): per collider contact the penalty's curvature along the normal
+  and friction's force over its slip across it, and attachment springs. With inertia alone a resting body is
+  thrown about (5 of 8 cups left at 11–14 m/s). Sums in float32 (float64: + 13–34 % of a step); a turn they do
+  not resolve is not taken (`_resolved`).
+- **A body touching another part** of the mesh (`RigidHold.pairs`: the load of its contacts with other parts)
+  takes no step in that iteration. Its motion is coupled to the other body's; solving each against the others
+  where they are, with the contact's stiffness in the matrix, overshoots: stacked sheets 2.4–4.5× worse (the
+  stiffness counted once) or 1.1–1.9× (twice), and `jelly`'s light sheet between its two balls thrown up at
+  4 m/s in 7 of 26 runs at K = 30–120. A coupled solve over the bodies in contact is not built.
+- **The network** gets the gradient predicted after that move, g + (M/h² + K) J q, so it solves what is left
+  with one gradient evaluation per iteration; proposal = x + rigid move + update, one hold and one DAT truncation;
+  its history keeps its own share of the move (`_accept`, `Solver.evaluate_update`).
+- **End of a time step**: the rigid part of the network's last update (a tenth to four fifths of an update is
+  rigid motion; each next step takes it back, the last one's would stay) is taken out for the bodies nothing
+  holds (`RigidStep.project`; at most half a contact radius, DAT does not see it). Their steps then end with net
+  force and torque balanced.
+- **Start guess**: x + dt v turns a body by stretching it (angle² / 2 per step; a stiff swing: 3·10⁻⁴, three
+  times the sheet's weight in tension at tri_ke 3000). The turn in the guess is made a proper rotation
+  (`RigidStep.start`); x̂ in the inertia term is unchanged. Harmful without the per-iteration step.
+- Eager (`Solver.prepare` / `iterate` / `accept`) and graph (`IterationGraph`: three launches per iteration —
+  the sums as a Triton program per tile of a body's vertices, the solve per body, the move per vertex —, the
+  end-of-step part behind one conditional after the loop). Co-sim solvers and training raise.
+
+Measured, final code, option off → on (`bench/rigid_bodies.py`, `stiff_scenes.py`, `stack_scenes.py` cells `+g`,
+`eval_network.py`; 3–16 runs a cell; swing and bare sheet from before the last two changes, which single-part
+scenes without contact do not reach, re-run for the two-level stiff network at tri_ke 1000 / 3000):
+- **Stiff swing** (two corners pinned; period over the K = 240 reference), all three networks alike:
+
+  | tri_ke | K = 8 | K = 15 | energy rises summed over the 6 s / release energy, off → on: two-level stiff; soft; released (K = 8, 15) |
+  |---|---|---|---|
+  | 300 | +27…+84 % → +1…+3 % | +8…+50 % → +1…+3 % | 0.18 → 0.000, 0.14 → 0.000; 0.21 → 0.006, 0.13 → 0.000; 1.3 → 0.96, 0.99 → 0.15 |
+  | 1000 | +77…+164 % → +2…+3 % | +38…+107 % → +2…+3 % | 0.34 → 0.008, 0.17 → 0.000; 0.39 → 0.09, 0.28 → 0.004; 1.1 → 3.3, 1.9 → 0.88 |
+  | 3000 | +165…+207 % → +1…+3 % | +88…+123 % → +1 % | 0.49 → 0.12, 0.23 → 0.006; 0.71 → 0.47, 0.41 → 0.05; 2.9 → 10, 2.0 → 2.8 |
+
+  It stays less damped than the reference: sway −3…+11 % at tri_ke 300, +7…+15 % at 1000, +19…+24 % at 3000;
+  third return 0.52–0.70 against 0.49–0.50; stretch p99 1.004–1.018 against 1.002–1.011. The released network
+  still gains energy on stiff cloth by itself (its returns no longer exceed the release height, 0.83–0.87
+  against 1.1–1.3, but its frame-to-frame energy jitter grows at tri_ke ≥ 1000). At K = 30 (two-level stiff,
+  tri_ke 1000 / 3000): period +1 / +0 %, sway −5 / +14 %, no energy rise.
+- **Bare sheet, 1 s** (spin, tumble, hinge, one corner; against the converged steps): linear momentum error
+  10–500 mm/s → ≤ 2 mm/s, angular momentum within 0.3 % of the converged run's (off: up to ±50 %), distance to
+  the converged run 5–200× smaller at K = 8, no energy rise on soft cloth (off: up to 190 steps); pinned stiff
+  sheets 120–190 rising steps → 0–60 (two-level). Where the network alone is converged (two-level, K = 15–30,
+  soft) nothing is gained and single runs are 2–10 mm apart either way.
+- **Step score** (error left, ratio to off at K = 5 / 8 / 15 / 30; released; soft two-level; 2 repeats against
+  3): all 0.81 / 0.80 / 0.79 / 0.81; 0.82 / 0.81 / 0.79 / 0.87. ke100 0.61–0.76; 0.72–0.77. ke300 0.66–0.71;
+  0.63–0.73. The gain is in the smooth groups (sliding, swinging: ke100 and ke300 0.21–0.44, ke10 0.34–0.59 to
+  K = 15) and at rest (0.63–0.97). Stacked sheets, cloth + tets, plastic: 0.93–1.06 (ke10 stacked to 1.18).
+- **Checks**, states that changed (first repeat): 40° slide acceleration / exact 0.55–0.99 → 1.00 at every K
+  (FAIL → ok at K = 5–15 released, 5–8 soft); swing return passes from K = 5 (was 15; 8); stiff swing (tri_ke
+  100) with the soft network: no energy rise from K = 8 (off: 190, 42, 1 steps at K = 8, 15, 30) and its return
+  in band at every K (off: K = 30 only); released: rising steps 494 → 298, 439 → 68, 225 → 3, returns 1.1 / 1.1 /
+  0.58 / 0.70 → 0.82 / 0.81 / 0.79 / 0.78. Soft network: can 5–30 mm/s → 0.02–0.6. Trampoline rebound −0.02 to
+  +0.04. ok → FAIL: largest edge stretch 2.85 → 3.26 / 3.23 with the released network at K = 5 / 8, 2.85 → 4.4
+  in one of two repeats with the soft one at K = 8 (none from K = 15); the soft network's cup at K = 5 (0.15 →
+  1.4 mm/s); the released can at K = 5 (21 → 41 mm/s; within its noise).
+- **Scenes**, soft network at K = 10 unless said (`stack_scenes`, 8–16 runs a cell). `can`, speed of its centre
+  of mass: adaptive start 3–23 mm/s → 0.0–0.1, extrapolated 0.7–41 → 0.2–1.5; released network K = 30:
+  extrapolated 52–215 (all 8 run away) → 0.8–7.4, adaptive 9–14 → 2–13 (no gain). `cup`, adaptive start: 2 of 8
+  leave at 1.5–3.6 m/s → 0 of 16. `jelly`: ends as the K = 30–120 runs do (its falling ball at 10.2–11.3 m/s,
+  off 4.8–10.2, K ≥ 30 11.2–11.7; largest stretch 1.15–1.18, off to 1.76). No change beyond run-to-run spread:
+  `sphere` stack (sheets above 7 mm/s in 3 of 12 runs, off 5 of 12: its sheets touch, so they take no step),
+  `rigid-trampoline` (a body above its drop height in 2 of 16 runs, off 4 of 16), `squishy-ball`, `trampoline`.
+- **Cost**, alone on a GPU, per step at equal K: + 9–20 % at K = 15 (sphere 2.10 → 2.30 ms, crumple 1.54 → 1.78,
+  trampoline 1.63 → 1.84, can 1.55 → 1.80, cup 1.69 → 1.99, swing-stiff 1.25 → 1.50, jelly 1.57 → 1.81), + 8–26 %
+  at K = 8; per iteration ≈ 15 µs: the hold's stiffness 2, sums 4, solve 5, move 4.
+- **Net**: the option reaches off's step-score error at K = 15 with K = 13.4 / 13.6 ("all"; released / soft),
+  12.1 / 13.1 (ke100), 11.4 / 10.3 (ke300), < 5–7 (ke100, ke300 smooth), 11.6 / 13 (ke10 smooth); at + 15 % per
+  iteration K = 13.5 costs what K = 15.5 does: by the step-score average it is even, on stiff or smooth-moving
+  cloth it pays (ke300: × 0.8–0.87 of the time; a swing or slide at K = 8 is better than off at K = 30–60:
+  × 0.7 of K = 15's time). What it buys is behaviour the step score weighs little: periods, sliding
+  acceleration, drift at rest, energy and momenta.
+- **Worse with it** (why it is opt-in):
+  - a sheet pressed or crushed by colliders: short peaks of edge stretch. `crumple`: above 1.5 in 4 of 8 runs
+    (to 6.2; off: 0 of 16, at most 1.22) and rest speed to 10 mm/s (off ≤ 0.25); `cup` 1 of 16 (2.5), over all
+    variants tried `cup` 18 of 111, `can` 7 of 40 (to 2), `crumple` 23 of 72, two of those with a vertex through
+    a collider. Cause not found: not the start rotation, not the contact term of the predicted gradient (without
+    it: worse), not the size of the step (capped at half a contact radius: the same).
+  - contacts closing on soft cloth (ke10 closing × 1.2 / 1.1–1.4 / 2.1–2.7 / 2.8–3.5: off's K = 15 needs
+    K = 19–20; at a 0.2–0.6 % error level), garments at K ≤ 8–15 (× 1.6 / 1.3 released, × 1.3 / 1.2 / 1.2 soft).
+  - one cup of 40 thrown off at 12 m/s (float32 sums, before `_resolved`; 0 of 48 with it, 0 of 32 with float64
+    sums, but also 0 of 32 in a repeat of the same code: neither is shown to be the cure).
+  - The swing stays less damped than its reference; the released network's energy gain on stiff cloth remains
+    (and grows at tri_ke ≥ 1000, K = 8).
+- Not built: per coarse cluster (a cluster is held by its neighbours through the membrane: its matrix needs the
+  stiffness, i.e. the Galerkin level of "What limits convergence"); a coupled solve over bodies in contact.
+  Dropped on the way (report): the network's rigid motion projected out every iteration or hidden in its
+  history, one rigid step per time step, bodies in contact each solved against the others.
+- Not checked: garments with attachments, BDF2, the viewer's grab (its springs are not in K), `solver.tolerance`
+  with it, tets beyond the trampoline and jelly balls; the checks' cup, can and crumple are single runs.
+
 ## Fine-tuning ("rung 2": judge a network change in ~10 minutes)
 
 ```
@@ -780,8 +885,9 @@ gain, jump 3/3 without tearing): tri_ke 1000 only at K = 30, with the two-level 
 period +10 %, sway −25 %; trained to 1000: +7 %, −33 %); released fails at any K (tears even at 240), the no-DAT
 candidate at +18 %. tri_ke 3000: nothing is usable; every jump run tears from ~4.0 s for every network up to
 K = 240, the swing is ≥ 27 % slow. Training to tri_ke 1000 buys little over ≤ 300, a third network level too
-("Two-level network"). What the swing lacks is its rigid motion, which has a closed form ("What limits
-convergence", `rollout`); the jump at 3000 tears at any K, which that does not address.
+("Two-level network"). What the swing lacks is its rigid motion: with `solver.rigid_step` its period is within
+3 % at tri_ke 300–3000 from K = 8 ("Rigid-motion step"); the jump at 3000 tears at any K, which that does not
+address.
 `bench/stiff_scenes.py`'s own crossings count no longer matches `bench/crossings.py` (stitched seams): unfixed.
 
 ### The full stack in the scenes (`bench/stack_scenes.py`; `out/eval/stack-scenes-report.md`, videos `out/stack/`)
@@ -878,18 +984,22 @@ newton-neural PR (reference only): matched 5-layer sphere 4.8–7.1 ms/step vs 2
 
 ## Known open defects
 
+- The defects of whole-body motion below are those of the default; `solver.rigid_step` (opt-in) removes or
+  reduces them at +9–20 % per step, and has defects of its own ("Rigid-motion step": stretch peaks in a sheet
+  that colliders press or crush, closing contacts and garments solved worse).
 - The released `can` runs away along the ground: with the extrapolated start; with the candidate two-level network
   at K = 15–30 (seed 1 up to 1.2 m/s, seed 2 marginal) and at K = 5 in every run. Two-level networks with the
-  adaptive start at K = 10: the can and the cup take off ("The full stack in the scenes").
+  adaptive start at K = 10: the can and the cup take off ("The full stack in the scenes"). (Rigid step: none.)
 - `rigid-trampoline` with the soft-recipe two-level network: MuJoCo bodies rebound above their drop height in 1–3 of
   8 runs with any start / raise; with the stack a capsule was launched 0.84 m, MuJoCo diverged (2 of 20). Not seen
   with the released network nor the stiff-recipe one (4 runs). Energy through the one-step-late coupling; unexplained.
 - Stack (two-level + extrapolated) on `sphere`: a sheet of the 5-layer stack does not come to rest (2 of 4 runs);
-  on `squishy-ball` the tentacles never settle (extrapolated start). `teapot-random` diverges at K ≤ 12 for any
-  network and start.
+  on `squishy-ball` the tentacles never settle (extrapolated start). Rigid step: both unchanged.
+  `teapot-random` diverges at K ≤ 12 for any network and start.
 - Stiff pinned cloth gains energy (step scale climbs to its DAT bound): the stiff swing fails for every network to
   K = 60; worse under BDF2. tri_ke 1000–3000: free cloth is 35–90 % slow at K = 15 for want of its rigid motion
-  (an oracle that adds it is within 3 %; not built), cloth in contact is not reachable by any coarse oracle.
+  (rigid step: within 3 % from K = 8, two-level networks without energy gain at K = 15), cloth in contact is not
+  reachable by any coarse oracle.
 - Step-scale stall at the floor for depth-2 networks (also trained with the barrier).
 - First step after rest is under-solved by default (the scale climbs back at +1 per iteration; two-level worse);
   `solver.scale_raise` fixes it but is opt-in: single landing / sliding cases get worse at K ≤ 8.

@@ -45,16 +45,22 @@ Where things stand:
   rest and stall unchanged. Not the default: one step row per network gets 6–26 % worse beyond noise at K = 5–8
   (a raise that overshoots is not repaired in so few iterations: 5-sheet impact, first touch, 40° slide); nothing
   worse at K ≥ 15. Decide: default on, or per scene at K ≥ 15; or bound the raise where DAT shortened the last move.
-- [ ] **Rigid-motion correction in the engine** (the next step towards real-fabric stiffness; no network):
-  before the network iterations, move each connected part (optimizer group) as a rigid body by what the
-  step's net force and torque ask for: inertia over dt² as the matrix, the motions its pins allow as the basis.
-  Sums over vertices and a 6 × 6 solve per part, no Hessian, no line search. An oracle doing exactly that
-  makes the tri_ke 1000 and 3000 swing 1–3 % slow instead of 35–170 % at K = 8–15 (CODE.md "What limits
-  convergence", `rollout`; an exact 16 h level is no better). Before every iteration: once per step leaves
-  +11–19 %. Open before building: colliders and cloth-cloth contact in the way (the oracle passes the move
-  through DAT; untested in contact), parts with one pin or none, several parts, energy (the oracle's swing is
-  less damped than the converged one, sway +4–21 %, and gains a little energy at 3000 K = 8), per cluster
-  instead of per part (needs the couplings between clusters, i.e. stiffness: not free).
+- [ ] **Rigid-motion step** (`solver.rigid_step`, built, opt-in; CODE.md "Rigid-motion step"): each body's rigid
+  motion solved in closed form every iteration, collider contact and friction in its 6 × 6 matrix; a body
+  touching another part takes no step. It makes the stiff swing's period right at K = 8 for every network
+  (tri_ke 300–3000), free bodies keep their momenta, the slide is exact at K = 5, the can and the cup stay
+  put. Left to decide and do:
+  - Stretch peaks in a sheet that colliders press or crush (`crumple` 4 of 8 runs, to 6×; rarer on `cup`,
+    `can`): find the cause first (ruled out: start rotation, predicted contact term, step size). Until then
+    it is not for crushed or squeezed cloth.
+  - Which scenes get it. It costs +9–20 % per step at equal K and solves soft cloth closing a contact and
+    garments at K = 5–8 worse. Candidates: `swing-stiff` (K 15 → 8), `can`, `cup` with a two-level network.
+  - Cost: the move could ride in the network's first and last kernels (one launch less, the fused path only).
+  - Bodies in mutual contact (stacks, a sheet under a ball) get nothing: a coupled solve over them would be
+    the next step if stacks matter (solving each against the others where they are overshoots).
+  - The stiff swing is still less damped than converged (sway +19–24 % at tri_ke 3000): the next-softest modes
+    (uniform strain, long shear waves) are not rigid and have no closed form.
+  - Not checked: garments with attachments, BDF2, the viewer's grab, `solver.tolerance` with it.
 - [ ] **What the network still gets wrong**, any architecture: the stiff swing (energy gain to K = 60); K = 5 (can,
   slide); tri_ke 1000–3000 (free cloth: its rigid motion, above; in contact no coarse oracle reaches it; a
   third network level, ~16 edges, was built and dropped: it does not learn the solve); stiff folds at rest

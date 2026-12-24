@@ -10,13 +10,13 @@ wp.set_module_options({"enable_backward": False})
 @wp.struct
 class RigidHold:
     """For the rigid-motion step (`solver/rigid_step.py`); all empty = not in use. The gradient kernels leave,
-    per vertex, what holds it from outside as 3 x 3 stiffnesses: in `anchor` its attachment `spring` and its
-    collider contacts, in `pairs` its contacts with other parts of the mesh (`part`: per vertex; contact within
-    a part does not resist the part's rigid motion)."""
+    per vertex: in `anchor` the 3 x 3 stiffness of what holds it from outside (its attachment `spring` and its
+    collider contacts), in `pairs` the load of its contacts with other parts of the mesh (`part`: per vertex;
+    empty on a mesh of one part)."""
     part: wp.array[wp.int32]
     spring: wp.array[float]
     anchor: wp.array[wp.mat33]
-    pairs: wp.array[wp.mat33]
+    pairs: wp.array[float]
 
 # Term indices matching physical.TERM_NAMES.
 _INERTIA = wp.constant(0)
@@ -850,7 +850,7 @@ def vertex_gradient(
                                             body_radius, body_stiffness, friction, epsilon, slip, barrier_load)
         hold.anchor[i] = held
         if hold.pairs.shape[0] > 0:
-            hold.pairs[i] = wp.mat33(0.0)
+            hold.pairs[i] = 0.0
 
 
 @wp.kernel(module="unique", module_options={"enable_backward": False})
@@ -1127,8 +1127,7 @@ def _scatter_held_gradient(
     gradient: wp.array[wp.vec3], hold: RigidHold,
 ):
     """`_scatter_stick_gradient` (the same terms), and for a pair whose two sides are different parts of the mesh
-    its `contact_stiffness` to `hold.pairs`: whole, at the first vertex of each side (only a part's sums are
-    read, `RigidStep`; a vertex of its own triangle or edge is at most a cell from the contact)."""
+    its load to `hold.pairs`, at the first vertex of each side (only a part's sum is read, `RigidStep`)."""
     active, _, load, normal = _contact_load(separation, radius, stiffness)
     if not active:
         return
@@ -1139,10 +1138,8 @@ def _scatter_held_gradient(
         wp.atomic_add(gradient, ids[corner], weights[corner] * force)
     if hold.pairs.shape[0] > 0 and load > 0.0:
         if hold.part[ids[0]] != hold.part[ids[2]]:
-            held = contact_stiffness(slip, normal, radius - wp.length(separation), radius, stiffness,
-                                     friction * load, epsilon)
-            wp.atomic_add(hold.pairs, ids[0], held)
-            wp.atomic_add(hold.pairs, ids[2], held)
+            wp.atomic_add(hold.pairs, ids[0], load)
+            wp.atomic_add(hold.pairs, ids[2], load)
 
 
 @wp.kernel(grid_stride=False, module="unique", module_options={"enable_backward": False})
