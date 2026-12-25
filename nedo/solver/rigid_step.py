@@ -22,6 +22,12 @@ motion is coupled to the other body's, and solving each against the others where
 stiffness in the matrix, once or twice) overshoots: stacks of sheets solved 1.2-4.5 x worse, a light sheet between
 two heavy balls thrown up at 4 m/s (jelly, 7 of 26 runs at K = 30-120).
 
+Nor does a body in contact with more than one collider (`RigidHold.colliders`): what holds it between them is
+stiff where they touch it, and the cloth gives there, not the body. A vertex a wall presses on (its penalty
+0.7-7 N, the sheet's weight 0.18 N) is a net force on the body, the step moves all of it, the network moves it
+back, and the two go on for as many iterations as there are (600 did not solve a step that 100 solve without)
+while the vertex stays: `crumple`'s edges at 2-6 rest lengths in 12 of 32 runs.
+
 The network's updates carry rigid motion of their own (a tenth to most of an update, mass-weighted). The next
 iteration's step takes it back; `project` takes it out of a time step's last update for the bodies nothing holds,
 so that their steps end with net force and torque balanced (momentum to float precision).
@@ -46,15 +52,18 @@ from ..energy.kernels import RigidHold
 from ..warp_utils import KernelLauncher, from_torch, warp_stream
 
 FREE, POINT, AXIS = 0, 1, 2  # what a body's pins leave: all six motions, turns about a point, turns about a line
-_SUMS = 28  # A's blocks tt (6, upper triangle), tw (9), ww (6), the right-hand side (6); the load of other parts
+_SUMS = 30  # A's blocks tt (6, upper triangle), tw (9), ww (6), the right-hand side (6); the load of other parts;
+# the lowest and the highest index of the colliders in contact
 vec27d = wp.types.vector(length=27, dtype=wp.float64)
 
 
 @triton.jit
-def _reduce(X, G, MASS, ANCHOR, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.constexpr, HELD: tl.constexpr):
+def _reduce(X, G, MASS, ANCHOR, COLLIDERS, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.constexpr,
+            HELD: tl.constexpr):
     """One program per tile of TILES = (first, end, origin vertex): the vertices ORDER[first:end] of one body.
     PART[tile] = their sums of A = J^T W J and of -J^T g, with J q = t + w x r, r from the body's origin
-    vertex, and W = m inertia, + ANCHOR if HELD >= 1; last, their sum of PAIRS if HELD == 2 (else 0)."""
+    vertex, and W = m inertia, + ANCHOR if HELD >= 1; their sum of PAIRS if HELD == 2 (else 0); the lowest and
+    the highest of their COLLIDERS (`RigidHold`) if HELD >= 1 (else 1e9, -1)."""
     pid = tl.program_id(0)
     first = tl.load(TILES + 3 * pid)
     end = tl.load(TILES + 3 * pid + 1)
@@ -84,11 +93,17 @@ def _reduce(X, G, MASS, ANCHOR, PAIRS, ORDER, TILES, PART, inertia, ROWS: tl.con
     s00, s01, s02 = w01 * rz - w02 * ry, w02 * rx - w00 * rz, w00 * ry - w01 * rx
     s10, s11, s12 = w11 * rz - w12 * ry, w12 * rx - w01 * rz, w01 * ry - w11 * rx
     s20, s21, s22 = w12 * rz - w22 * ry, w22 * rx - w02 * rz, w02 * ry - w12 * rx
-    out = PART + 28 * pid
+    out = PART + 30 * pid
     touch = m * 0.0
     if HELD == 2:
         touch = tl.load(PAIRS + rows, valid, 0.0)
     tl.store(out + 27, tl.sum(touch, 0))
+    lowest, highest = m * 0.0 + 1.0e9, m * 0.0 - 1.0
+    if HELD >= 1:
+        lowest = tl.load(COLLIDERS + rows * 2, valid, 1.0e9)
+        highest = tl.load(COLLIDERS + rows * 2 + 1, valid, -1.0)
+    tl.store(out + 28, tl.min(lowest, 0))
+    tl.store(out + 29, tl.max(highest, 0))
     tl.store(out + 0, tl.sum(w00, 0))
     tl.store(out + 1, tl.sum(w01, 0))
     tl.store(out + 2, tl.sum(w02, 0))
@@ -162,17 +177,22 @@ def _rigid_solve(
     """motion[b] = (t, w): the Newton step of body b's rigid motion from the sums of its tiles (`_reduce`;
     tiles[b] = first tile, count), within what its pins leave, shortened so that no vertex moves farther than
     `limit`. A turn that the sums do not resolve is not taken (`_resolved`). A body under load from another part
-    of the mesh does not move.
+    of the mesh does not move, nor one in contact with more than one collider (module docstring).
     `unheld` (empty = all others move): per body, the trace of its matrix's tt block if nothing holds it (3 x its
     mass x inertia); a body with more, i.e. held by a contact or an attachment, does not move."""
     b = wp.tid()
     s = vec27d()
     touch = float(0.0)
+    lowest = float(1.0e9)
+    highest = float(-1.0)
     for tile in range(tiles[b][0], tiles[b][0] + tiles[b][1]):
         for k in range(27):
             s[k] += wp.float64(part[tile, k])
         touch += part[tile, 27]
-    if touch > 0.0 or (unheld.shape[0] > 0 and s[0] + s[3] + s[5] > wp.float64(1.0001 * unheld[b])):
+        lowest = wp.min(lowest, part[tile, 28])
+        highest = wp.max(highest, part[tile, 29])
+    if (touch > 0.0 or highest > lowest
+            or (unheld.shape[0] > 0 and s[0] + s[3] + s[5] > wp.float64(1.0001 * unheld[b]))):
         motion[b, 0] = wp.vec3(0.0)
         motion[b, 1] = wp.vec3(0.0)
         return
@@ -337,6 +357,7 @@ class RigidStep:
         self.sums = torch.zeros((max(len(tiles), 1), _SUMS), device=device)
         self.motion = model.rest.new_zeros((max(self.count, 1), 2, 3))
         self.anchor = model.rest.new_zeros((n, 3, 3))
+        self.colliders = model.rest.new_zeros((n, 2))
         self.pairs = model.rest.new_zeros(n if part.max() > 0 else 0)  # (a mesh of one part has none)
         self.held = 2 if len(self.pairs) else 1  # `_reduce`'s HELD in the iterations
         self.limit = float(solver.dat.radius) if solver.dat is not None else 1.0e30
@@ -347,6 +368,7 @@ class RigidStep:
         hold.part = from_torch(self.part)
         hold.spring = from_torch(spring)
         hold.anchor = from_torch(self.anchor, dtype=wp.mat33)
+        hold.colliders = from_torch(self.colliders, dtype=wp.vec2)
         hold.pairs = from_torch(self.pairs)
         self._spring = spring
         self.energy.rigid_hold = hold
@@ -357,8 +379,8 @@ class RigidStep:
         an attachment holds either."""
         inertia = 1.0 / self.energy.inertia_dt ** 2
         _reduce[(len(self.tiles),)](
-            positions, gradient, self.model.vertex_mass, self.anchor, self.pairs, self.order, self.tiles,
-            self.sums, inertia, self.rows, self.held if held else 0, num_warps=4)
+            positions, gradient, self.model.vertex_mass, self.anchor, self.colliders, self.pairs, self.order,
+            self.tiles, self.sums, inertia, self.rows, self.held if held else 0, num_warps=4)
         self.launcher.launch(_rigid_solve, self.count, [
             (positions, wp.vec3), self.kind, self.origin, self.second, self.reach, limit, (self.spans, wp.vec2i),
             self.sums, (self.motion, wp.vec3), 3.0 * inertia * self.weight if free_only else self.weight[:0]])

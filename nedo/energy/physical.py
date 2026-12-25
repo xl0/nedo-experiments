@@ -182,6 +182,7 @@ class Energy:
         self.rigid_hold.part = self._empty_indices
         self.rigid_hold.spring = from_torch(model.rest.new_empty(0))
         self.rigid_hold.anchor = from_torch(model.rest.new_empty((0, 3, 3)), dtype=wp.mat33)
+        self.rigid_hold.colliders = from_torch(model.rest.new_empty((0, 2)), dtype=wp.vec2)
         self.rigid_hold.pairs = self.rigid_hold.spring
 
         # The inertia term is |x - inertial|^2_M / (2 inertia_dt^2): dt for implicit Euler, sqrt(4/9) dt for a BDF2

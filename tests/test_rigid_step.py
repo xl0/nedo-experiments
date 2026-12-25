@@ -131,6 +131,29 @@ def test_sheet_on_the_ground_stays():
     assert float(anchor[:, 1, 1].min()) > 0.0 and float(anchor[:, 0, 0].min()) > 0.0
 
 
+def test_body_between_colliders_takes_no_step():
+    """A body in contact with more than one collider takes no rigid step: the sheet on the ground does (every
+    vertex in contact with collider 0), and no longer once one of its vertices is in contact with a second.
+    (With the step, one vertex pressed by a wall moved the whole of `crumple`'s sheet, the network put it back,
+    and the two went on for as many iterations as there were: edges at 2-6 rest lengths in 12 of 32 runs.)"""
+    from infer import Simulation, load_plan_and_scene
+
+    plan, config, scene = load_plan_and_scene(ROOT / "examples/configs/jelly.yaml", torch.device("cuda"), [
+        "scene.balls=[]", "scene.resolution=21", "scene.sheet_height=0.004", "solver.iterations=8", *ON])
+    sim = Simulation(plan, config, scene, md.WEIGHTS)
+    sim.advance(60)
+    rigid, x = sim.solver.rigid(), sim.state.positions
+    push = torch.zeros_like(x)
+    push[:, 0] = 1e-4
+    assert torch.equal(rigid.colliders, torch.zeros_like(rigid.colliders))
+    assert float((rigid(x, push.clone()) - x).norm(dim=1).max()) > 1e-6
+    rigid.colliders[7, 1] = 1.0
+    assert torch.equal(rigid(x, push.clone()), x)
+    free = _sheet().simulation(1, overrides=ON)  # no collider: (1e9, -1) after a gradient
+    free.advance(1)
+    assert free.solver.rigid().colliders[:, 1].max() < 0.0
+
+
 def test_parts_in_contact_take_no_step():
     """Two sheets 1.5 mm apart (inside the contact radius): each is a body under the other's load (`pairs`), so
     neither takes a rigid step; a mesh of one part keeps no `pairs`."""

@@ -11,11 +11,13 @@ wp.set_module_options({"enable_backward": False})
 class RigidHold:
     """For the rigid-motion step (`solver/rigid_step.py`); all empty = not in use. The gradient kernels leave,
     per vertex: in `anchor` the 3 x 3 stiffness of what holds it from outside (its attachment `spring` and its
-    collider contacts), in `pairs` the load of its contacts with other parts of the mesh (`part`: per vertex;
-    empty on a mesh of one part)."""
+    collider contacts); in `colliders` the (lowest, highest) index of the collider components it is in contact
+    with, (1e9, -1) if none; in `pairs` the load of its contacts with other parts of the mesh (`part`: per
+    vertex; empty on a mesh of one part)."""
     part: wp.array[wp.int32]
     spring: wp.array[float]
     anchor: wp.array[wp.mat33]
+    colliders: wp.array[wp.vec2]
     pairs: wp.array[float]
 
 # Term indices matching physical.TERM_NAMES.
@@ -227,8 +229,10 @@ def _body_contact_stiffness(
     slip: wp.array2d[wp.vec3], barrier_load: wp.array2d[float],
 ):
     """`contact_stiffness` of vertex i's collider contacts (the terms of `_body_contact_terms` and
-    `_barrier_friction`)."""
+    `_barrier_friction`), and which collider components they are with: (lowest, highest) index, (1e9, -1) if
+    none."""
     held = wp.mat33(0.0)
+    among = wp.vec2(1.0e9, -1.0)
     for shape in range(points.shape[1]):
         normal = normals[i, shape]
         depth = body_radius - wp.dot(x_i - points[i, shape], normal)
@@ -240,7 +244,8 @@ def _body_contact_stiffness(
             if slip.shape[0] > 0:
                 relative += slip[i, shape]
             held += contact_stiffness(relative, normal, depth, body_radius, body_stiffness, friction * load, epsilon)
-    return held
+            among = wp.vec2(wp.min(among[0], float(shape)), wp.max(among[1], float(shape)))
+    return held, among
 
 
 @wp.func
@@ -845,10 +850,14 @@ def vertex_gradient(
         held = wp.mat33(0.0)
         if hold.spring.shape[0] > 0:
             held = hold.spring[i] * wp.identity(3, float)
+        among = wp.vec2(1.0e9, -1.0)
         if points.shape[0] > 0:
-            held += _body_contact_stiffness(i, x[i], current[i], points, body_displacement, normals,
-                                            body_radius, body_stiffness, friction, epsilon, slip, barrier_load)
+            contact, among = _body_contact_stiffness(i, x[i], current[i], points, body_displacement, normals,
+                                                     body_radius, body_stiffness, friction, epsilon, slip,
+                                                     barrier_load)
+            held += contact
         hold.anchor[i] = held
+        hold.colliders[i] = among
         if hold.pairs.shape[0] > 0:
             hold.pairs[i] = 0.0
 
