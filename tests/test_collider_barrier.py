@@ -353,6 +353,24 @@ def test_swept_planes_face_where_the_vertex_was():
     assert torch.allclose(nearest.collision_normals[:, 0, 1], torch.full((3,), -1.0, device=DEV))
 
 
+def test_points_under_a_box_are_outside_it():
+    """Inside or outside is the parity of a ray's crossings, and a ray through the edge two triangles share
+    crosses both: with one ray, points in a slab ~50 nm thick under the diagonal of `crumple`'s lid (24 cm below
+    it) were inside the lid, their plane upside down (3112 of 4000 here). Three rays: none. Both queries."""
+    box = trimesh.creation.box(extents=[1.2, 0.1, 1.2])
+    box.apply_translation([0.0, 0.3, 0.0])
+    vertices, faces = _tensor(box.vertices), _tensor(box.faces, torch.long)
+    query = BodyContactQuery(faces)
+    generator = torch.Generator().manual_seed(0)
+    points = (_tensor([[-0.04193348437547684, 0.008068379014730453, -0.04350510984659195]])
+              + 1e-8 * (2 * torch.rand(4000, 3, generator=generator).to(DEV) - 1))
+    planes = query.allocate_planes(len(points), DEV)
+    query.query_into(points, vertices, vertices, planes,
+                     prev_faces=torch.full((len(points),), -1, dtype=torch.int32, device=DEV), swept=True)
+    for result in (query.query(points, vertices, swept=True), planes):
+        assert int((result.collision_normals[:, 0, 1] > 0).sum()) == 0  # the lid's bottom face looks down
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

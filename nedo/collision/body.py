@@ -193,10 +193,18 @@ def _accumulate_bounds(body: wp.array[wp.vec3], prev_body: wp.array[wp.vec3],
     _accumulate_bounds_impl(wp.tid(), n, track_disp, body, prev_body, vert_ids, comp_ids, lo, hi, comp_disp)
 
 
-@wp.func_native(r"""
-    return wp::mesh_query_inside_parity(mesh, point, wp::vec3(1.0f, 1.0f, 1.0f), 1, 0.1f);
+PARITY_RAYS = 3  # rays per inside test, see `_query_inside_parity`
+
+
+@wp.func_native(f"""
+    return wp::mesh_query_inside_parity(mesh, point, wp::vec3(1.0f, 1.0f, 1.0f), {PARITY_RAYS}, 0.1f);
 """)
-def _query_inside_parity(mesh: wp.uint64, point: wp.vec3) -> float: ...
+def _query_inside_parity(mesh: wp.uint64, point: wp.vec3) -> float:
+    """< 0 if `point` is inside the closed mesh: the majority of `PARITY_RAYS` rays that cross its surface an odd
+    number of times. One ray is not enough: where it passes through the edge two triangles share (within float
+    rounding, a slab ~50 nm thick per collider edge) Warp counts both, and a vertex 24 cm below `crumple`'s lid
+    was inside it for a step: its plane upside down, the barrier and the penalty pulling it there."""
+    ...
 
 
 @wp.func_native(r"""
@@ -353,7 +361,7 @@ def _refit_bvh_all(mesh_ids: wp.array[wp.uint64], leaf_off: wp.array[wp.int32], 
 @wp.func
 def contact_point(point: wp.vec3, current: wp.array[wp.vec3], next: wp.array[wp.vec3],
                   faces: wp.array2d[wp.int32], mesh: wp.uint64, max_dist: float):
-    result = wp.mesh_query_point_sign_parity(mesh, point, max_dist)
+    result = wp.mesh_query_point_sign_parity(mesh, point, max_dist, PARITY_RAYS)
     if not result.result:
         up = wp.vec3(0.0, 1.0, 0.0)
         return point - 1.0e8 * up, wp.vec3(0.0), wp.int64(-1), wp.vec3(0.0), up, max_dist

@@ -102,6 +102,12 @@ so the graph is captured only for BDF2 steps. Results under "Is the model physic
 
 Colliders are kinematic triangle meshes (`body_at(t)`; MuJoCo bodies are fed the same way). Cloth–body contact is
 penalty against per-step frozen planes, one per connected collider component, plus the barrier.
+Which side of a closed collider a vertex is on = the majority of `PARITY_RAYS` = 3 rays' crossing parities
+(`collision/body.py`). Upstream cast one: a ray through the edge two triangles share is counted by both (Warp), so
+in a slab ~50 nm thick per collider edge a vertex was "inside" (a vertex 24 cm under `crumple`'s lid: plane
+upside down, pulled 4 cm in a step by barrier and penalty, stretch 2–9; with the cached query the wrong sign
+stays while the vertex moves less than its distance). Eager path (no sign cache): 3 of 4 `crumple` runs with the
+rigid step (it slides bodies slowly through the slabs); graph path: none in 32 runs. `test_collider_barrier`.
 
 ## Collider barrier (ours)
 
