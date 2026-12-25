@@ -760,24 +760,28 @@ scenes without contact do not reach, re-run for the two-level stiff network at t
   the converged run 5–200× smaller at K = 8, no energy rise on soft cloth (off: up to 190 steps); pinned stiff
   sheets 120–190 rising steps → 0–60 (two-level). Where the network alone is converged (two-level, K = 15–30,
   soft) nothing is gained and single runs are 2–10 mm apart either way.
-- **Step score** (error left, ratio to off at K = 5 / 8 / 15 / 30; released; soft two-level; 2 repeats each,
-  `out/eval/v3/rigid2-*`): all 0.80 / 0.80 / 0.79 / 0.78; 0.82 / 0.79 / 0.78 / 0.89. ke100 0.62–0.76; 0.71–0.79.
-  ke300 0.64–0.70; 0.60–0.73. The gain is in the smooth groups (sliding, swinging: ke100 and ke300 0.22–0.44,
-  ke10 0.33–0.54 to K = 15) and at rest (0.62–0.96). Stacked sheets, cloth + tets, plastic: 0.92–1.1 (ke10
-  stacked to 1.19).
-- **Checks**, states that changed (first repeat). Released: 40° slide acceleration / exact 0.55 / 0.71 / 0.92 →
-  1.00 (FAIL → ok at K = 5–15); swing return in band from K = 5 (was 15), its rising steps 223 → 19, 77 → 0;
-  stiff swing (tri_ke 100) rising steps 485 / 486 / 427 / 243 → 467 / 256 / 64 / 2, return 1.13 / 1.11 / 0.59 /
-  0.69 → 0.82 / 0.81 / 0.79 / 0.78 (in band at K = 30); crumple at K = 15 1.96 → 0.26 mm/s. ok → FAIL: the
-  largest edge stretch at K = 5 / 8 (2.81 → 3.31, 2.91 → 3.21: the pinned swing's corner edges; band < 3.2);
-  the can at K = 8 (15 → 56 mm/s; second repeat 22 → 30) and K = 30 (8.9 → 33; second 8.3 → 14).
-  Soft two-level: every check but the trampoline's rebound (unchanged, 0.68–0.92) and energy rises at K = 5
-  (swing 5, stiff swing 13) passes at every K. FAIL → ok: slide at K = 5, 8 (0.58, 0.91 → 1.00); swing at 5;
-  stiff swing return at K = 5–15 and its rising steps at 8, 15 (203, 108 → 0); and three single-run failures
-  of off: can at K = 5 (49.5 → 0.07 mm/s; at every K 2–50 → 0.02–0.16), cup at 15 (flew off → 0.03), drape at
-  30 (0.78 → 0.007). ok → FAIL: none. (The collider depth fails at K = 30 in 4 of 8 repeats, 2 of 4 with the
-  option and 2 of 4 without: the garment 1.5–5.3 mm inside the body after its jump; 1 of 6 with the code before
-  the three-ray test, 0 of ~8 in the older baselines. Not the option's; not looked into.)
+- **Step score** (error left, ratio to off at K = 5 / 8 / 15 / 30; released; soft two-level; two scorings of 2
+  repeats each, `out/eval/v3/rigid2-*`): all 0.80 / 0.80–0.81 / 0.79–0.81 / 0.77–0.78; 0.81–0.82 / 0.79–0.81 /
+  0.78–0.79 / 0.83–0.89. ke100 0.61–0.76; 0.69–0.79. ke300 0.64–0.70; 0.59–0.73. The gain is in the smooth
+  groups (sliding, swinging: ke100 and ke300 0.22–0.44, ke10 0.33–0.54 to K = 15) and at rest (0.60–0.96).
+  Stacked sheets, cloth + tets, plastic: 0.92–1.1 (ke10 stacked to 1.2).
+- **Checks**, off → on over the four repeats. Released: 40° slide acceleration / exact 0.53–0.55 / 0.71 / 0.91 →
+  1.00 (FAIL → ok at K = 5–15); swing return in band from K = 5 (was 15), its rising steps 211–223 → 19–22,
+  77–120 → 0; stiff swing (tri_ke 100) rising steps 485–519 / 482–506 / 394–445 / 219–243 → 458–497 / 256–296 /
+  52–69 / 2, return 1.13–1.15 / 1.03–1.11 / 0.58–0.59 / 0.69–0.70 → 0.82 / 0.81 / 0.79 / 0.78 (in band at
+  K = 30); no cup leaves at K = 5 (2 of 4 → 0 of 4; both above the band). ok → FAIL: the largest edge stretch
+  at K = 5 / 8 (2.77–2.81 → 3.30–3.32, 2.88–2.91 → 3.16–3.21: the pinned swing's corner edges; band < 3.2);
+  the can at K = 5 (12–24 → 29–71 mm/s; band < 30), and it is faster at 8 (15–42 → 27–74) and 30 (8–15 →
+  6–33), slower at 15 (6–12 → 0.5–1.4).
+  Soft two-level: with the option every check passes at every K but the trampoline's rebound (unchanged,
+  0.67–0.92), energy rises at K = 5 (swing 1–5, stiff swing 9–24; twice 2 steps at K = 8, 15) and one drape.
+  FAIL → ok: slide at K = 5, 8 (0.57–0.65, 0.91 → 1.00); swing at 5; stiff swing return at K = 5–15 and its
+  rising steps at 8, 15 (178–212, 35–108 → 0–2); the can (2–73 mm/s and one run away at 1.2 m/s → 0.02–0.47);
+  the cup (flew off in 2 of 16 runs → 0 of 16).
+  Either network: the drape at K = 5 does not rest in 3 of 8 repeats (0.18–1.1 mm/s; off 1 of 8, and once at
+  K = 30; where it rests, 0.007–0.017 against 0.02–0.034). The garment's collider depth at K = 30 (2–5 mm inside the body after
+  its jump, in 2 of 14 repeats of that check alone, the same with the code before the inside test changed) is
+  not the option's.
 - **Scenes**, soft network with the scenes' own settings (extrapolated start, raise 6; K = 10, `cup` 8), 16–96
   runs a cell, off → on. `can`, speed of its centre of mass at the end: 4.4 mm/s (to 30) → 0.16–0.29 (to 19; one
   run of 48 with an edge at 2.6 as the plate lifts off); with the adaptive start instead 0.05 (to 0.11; 48
@@ -813,15 +817,17 @@ scenes without contact do not reach, re-run for the two-level stiff network at t
     The wad also settles later (above 1.5 mm/s at 6.2 s in 10 of 64 runs, off 0 of 16; from the same state it
     decays as without the option). Tried and dropped (report): the step capped; stiffly held motions damped;
     a held vertex's residual kept out of the body's force (fewer events, the can rests worse); half steps.
-  - contacts closing on soft cloth (ke10 closing × 1.2 / 1.1 / 1.9 / 2.9 released: off's K = 15 needs
-    K = 19–20; at a 0.2–0.6 % error level; soft × 1.2 / 1.2 / 3.3 / 4.1), garments (× 1.6 / 1.3 released at
-    K ≤ 8, × 1.3 / 1.2 / 1.2 soft to 15), soft stacks (× 1.05–1.2). The cause is the several-colliders one with
+  - contacts closing on soft cloth (ke10 closing × 1.2–1.3 / 1.1–1.2 / 1.9–2.0 / 2.6–2.9 released: off's K = 15
+    needs K = 19–20; at a 0.2–0.6 % error level; soft × 1.1–1.2 / 1.2–1.3 / 3.3–3.6 / 4.1–4.5), garments
+    (× 1.6 / 1.3 released at K ≤ 8, × 1.3 / 1.2 / 1.2–1.3 soft to 15), soft stacks (× 1.0–1.2). The cause is
+    the several-colliders one with
     a single collider: the few vertices in contact are a net force on the whole body. With what a vertex's
     contacts answer of its gradient, K (K + m/h²)⁻¹ of it, kept out of the body's force (tried, not kept) these
     rows are level (released: ke10 closing 0.83 / 0.85 / 1.4 / 0.99, garment 0.91–0.97), but the smooth rows
     gain half as much at K ≤ 8 (0.56–0.89 against 0.30–0.44), the can rests worse (0.2 against 0.05 mm/s) and
     the body is then pushed by unconverged stress at its contacts.
-  - the released network's `can` at K = 5–8 (12–22 → 29–71 mm/s), unclear at 30 (8–9 → 14, 33).
+  - the released network's `can` at K = 5 (12–24 → 29–71 mm/s), less so at 8 and 30 (the checks, above); the
+    drape at K = 5 (does not rest in 3 of 8 repeats, off 1 of 8).
   - The swing stays less damped than its reference; the released network's energy gain on stiff cloth remains
     (and grows at tri_ke ≥ 1000, K = 8).
 - Not built: per coarse cluster (a cluster is held by its neighbours through the membrane: its matrix needs the
