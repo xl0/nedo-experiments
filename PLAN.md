@@ -46,14 +46,19 @@ Where things stand:
   worse at K ≥ 15. Decide: default on, or per scene at K ≥ 15; or bound the raise where DAT shortened the last move.
 - [ ] **Rigid-motion step** (`solver.rigid_step`, built, opt-in; CODE.md "Rigid-motion step"): each body's rigid
   motion solved in closed form every iteration, collider contact and friction in its 6 × 6 matrix; a body
-  touching another part takes no step. It makes the stiff swing's period right at K = 8 for every network
-  (tri_ke 300–3000), free bodies keep their momenta, the slide is exact at K = 5, the can and the cup stay
-  put. Left to decide and do:
-  - Stretch peaks in a sheet that colliders press or crush (`crumple` 4 of 8 runs, to 6×; rarer on `cup`,
-    `can`): find the cause first (ruled out: start rotation, predicted contact term, step size). Until then
-    it is not for crushed or squeezed cloth.
-  - Which scenes get it. It costs +9–20 % per step at equal K and solves soft cloth closing a contact and
-    garments at K = 5–8 worse. Candidates: `swing-stiff` (K 15 → 8), `can`, `cup` with a two-level network.
+  touching another part, or more than one collider, takes no step. It makes the stiff swing's period right at
+  K = 8 for every network (tri_ke 300–3000), free bodies keep their momenta, the slide is exact at K = 5, the
+  can and the cup stay put. The stretch peaks of crushed cloth are understood (`out/model/rigid-step-2.md`):
+  the collider's inside test (fixed), a body held between colliders (fixed), and a soft sheet resting on its
+  contacts under the adaptive start. Left to decide and do:
+  - The last of those: `crumple` 8 of 96 runs, `cup` 10 of 40 (one thrown), `can` 1 of 72, adaptive start;
+    with the scenes' own settings `crumple` and `cup` 0 of 96 / 64, `can` 1 of 48. The step and the network
+    undo each other in a nearly free rigid motion of a held body (the cup turning in its ring). Not solved.
+  - A contact's few vertices move the whole body (soft cloth closing a contact × 1.1–4, garments × 1.2–1.6 at
+    low K). Keeping what a vertex's contacts answer out of the body's force cures both and the cup, at the
+    price of half the gain on sliding cloth at K ≤ 8 and a can that rests worse: tried, not kept; decide.
+  - Which scenes get it (+9–14 % per step). `swing-stiff`: period right at K = 10, less damped. `can`: rests
+    15–90× quieter, 1 run of 48 with a stretched edge. Elsewhere no gain or not clean; nowhere fewer iterations.
   - Cost: the move could ride in the network's first and last kernels (one launch less, the fused path only).
   - Bodies in mutual contact (stacks, a sheet under a ball) get nothing: a coupled solve over them would be
     the next step if stacks matter (solving each against the others where they are overshoots).
