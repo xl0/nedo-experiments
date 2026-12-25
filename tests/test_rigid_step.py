@@ -1,7 +1,7 @@
 """Rigid-motion step (`solver.rigid_step`, `nedo/solver/rigid_step.py`): a rigid displacement is solved in one
 step within what the pins leave; a free spinning sheet keeps the momenta and the energy of the converged solve at
-8 iterations; graph and eager paths agree; a sheet lying on the ground stays there; parts in contact take no
-step.
+8 iterations; graph and eager paths agree; a sheet lying on the ground stays there; parts in contact, and a
+body between two colliders, take no step.
 
 Run: CUDA_VISIBLE_DEVICES=3 .venv/bin/python tests/test_rigid_step.py  (also pytest-compatible)
 """

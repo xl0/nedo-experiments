@@ -193,17 +193,21 @@ def _accumulate_bounds(body: wp.array[wp.vec3], prev_body: wp.array[wp.vec3],
     _accumulate_bounds_impl(wp.tid(), n, track_disp, body, prev_body, vert_ids, comp_ids, lo, hi, comp_disp)
 
 
-PARITY_RAYS = 3  # rays per inside test, see `_query_inside_parity`
+PARITY_RAYS = 3  # rays that confirm an "inside", see `_query_inside_parity`
 
 
 @wp.func_native(f"""
+    float side = wp::mesh_query_inside_parity(mesh, point, wp::vec3(1.0f, 1.0f, 1.0f), 1, 0.1f);
+    if (side > 0.0f) return side;
     return wp::mesh_query_inside_parity(mesh, point, wp::vec3(1.0f, 1.0f, 1.0f), {PARITY_RAYS}, 0.1f);
 """)
 def _query_inside_parity(mesh: wp.uint64, point: wp.vec3) -> float:
-    """< 0 if `point` is inside the closed mesh: the majority of `PARITY_RAYS` rays that cross its surface an odd
-    number of times. One ray is not enough: where it passes through the edge two triangles share (within float
-    rounding, a slab ~50 nm thick per collider edge) Warp counts both, and a vertex 24 cm below `crumple`'s lid
-    was inside it for a step: its plane upside down, the barrier and the penalty pulling it there."""
+    """< 0 if `point` is inside the closed mesh: a ray from it crosses the surface an odd number of times, and so
+    does the majority of `PARITY_RAYS` rays. One ray is not enough to say inside: where it passes through the
+    edge two triangles share (within float rounding, a slab ~50 nm thick per collider edge) Warp counts both,
+    and a vertex 24 cm below `crumple`'s lid was inside it for a step: its plane upside down, the barrier and
+    the penalty pulling it there. (An outside is not checked: vertices inside a collider are rare, and three
+    rays for every vertex cost the dancers 21 % of a step.)"""
     ...
 
 
@@ -361,7 +365,7 @@ def _refit_bvh_all(mesh_ids: wp.array[wp.uint64], leaf_off: wp.array[wp.int32], 
 @wp.func
 def contact_point(point: wp.vec3, current: wp.array[wp.vec3], next: wp.array[wp.vec3],
                   faces: wp.array2d[wp.int32], mesh: wp.uint64, max_dist: float):
-    result = wp.mesh_query_point_sign_parity(mesh, point, max_dist, PARITY_RAYS)
+    result = wp.mesh_query_point_no_sign(mesh, point, max_dist)
     if not result.result:
         up = wp.vec3(0.0, 1.0, 0.0)
         return point - 1.0e8 * up, wp.vec3(0.0), wp.int64(-1), wp.vec3(0.0), up, max_dist
@@ -373,12 +377,13 @@ def contact_point(point: wp.vec3, current: wp.array[wp.vec3], next: wp.array[wp.
     closest = u * pa + v * pb + w * pc
     relative = point - closest
     length = wp.length(relative)
+    sign = _query_inside_parity(mesh, point)
     if length > 1.0e-7:
-        normal = result.sign * (relative / length)
+        normal = sign * (relative / length)
     else:
         normal = wp.normalize(wp.cross(pb - pa, pc - pa))
     motion = (pa - current[a]) * u + (pb - current[b]) * v + (pc - current[c]) * w
-    return closest, motion, wp.int64(face), wp.vec3(u, v, w), normal, result.sign * length
+    return closest, motion, wp.int64(face), wp.vec3(u, v, w), normal, sign * length
 
 
 @wp.func
