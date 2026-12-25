@@ -786,9 +786,9 @@ scenes without contact do not reach, re-run for the two-level stiff network at t
   runs a cell, off → on. `can`, speed of its centre of mass at the end: 4.4 mm/s (to 30) → 0.16–0.29 (to 19; one
   run of 48 with an edge at 2.6 as the plate lifts off); with the adaptive start instead 0.05 (to 0.11; 48
   runs, no such edge). `cup`: 0 of 29 runs with an edge above 1.5 → 0 of 64; rest 0.046 →
-  0.028 mm/s. `crumple`: 0 of 32 → 0 of 96; still above 1.5 mm/s at the end 8 of 32 → 6 of 96. `swing-stiff`:
-  period 1.33 → 1.29 s (converged 1.28), first return 0.80 → 0.86 (converged 0.79–0.82: less damped), largest
-  stretch 1.42 → 1.32. `jelly` (K = 8): one run of 8 with an edge at 2.2 and the sheet through itself (off:
+  0.028 mm/s. `crumple`: 0 of 32 → 0 of 96; still above 1.5 mm/s at the end 8 of 32 → 6 of 96. `swing-stiff`
+  (the one scene whose YAML turns it on): period 1.33 → 1.29 s (converged 1.28), first return 0.80 → 0.86
+  (converged 0.79–0.82: less damped), largest stretch 1.42 → 1.32. `jelly` (K = 8): one run of 8 with an edge at 2.2 and the sheet through itself (off:
   none; K = 6: none either way). `trampoline`: no change. `twist`, the beams: no body, nothing changes.
   Fewer iterations with it: `can` (adaptive start) at K = 6–8 rests at 0.17–0.20 mm/s (off at 8: 4.8) but one
   run of 40 ran away (63 mm/s); `swing-stiff` at K = 8 gains energy (first return 0.87–1.16); `cup` runs at K = 6 with or without.

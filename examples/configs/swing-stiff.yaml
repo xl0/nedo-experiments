@@ -5,12 +5,15 @@ base_config: ../../config.yaml
 # 3 % of the converged one (K = 120), its first return height; at K = 8 it returns too high
 # (out/eval/stack-scenes-report.md).
 # The stiff-recipe two-level network (outputs/train-coarse-stiff-1m-solver) matches K = 120 closer still.
+# With the rigid-motion step the period is 1.29 s instead of 1.33 (converged 1.28) and the first return 0.86 of
+# the drop instead of 0.80 (converged 0.79-0.82: less damped); + 14 % per step (out/model/rigid-step-2.md).
 # `with_weights` applies only with this network.
 weights: ../../checkpoints/2026-12-23-coarse.pt
 with_weights:
   solver.iterations: 10
   solver.initialization: extrapolated
   solver.scale_raise: 6
+  solver.rigid_step: true
 material:
   density: 0.2
   tri_ke: 100.0
